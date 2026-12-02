@@ -7,6 +7,8 @@ from typing import Any, Mapping, Sequence
 
 import httpx
 
+from lark_base import ConfigError
+
 
 class PhoenixApiError(RuntimeError):
     """Phoenix rejected an ingestion request or could not be reached."""
@@ -36,8 +38,12 @@ class PhoenixClient:
     def from_env(cls) -> "PhoenixClient | None":
         base_url = os.environ.get("PHOENIX_API_BASE_URL", "").strip()
         api_key = os.environ.get("PHOENIX_INGEST_API_KEY", "").strip()
-        if not base_url or not api_key:
+        if not base_url and not api_key:
             return None
+        if not base_url or not api_key:
+            raise ConfigError(
+                "PHOENIX_API_BASE_URL and PHOENIX_INGEST_API_KEY must be set together"
+            )
         return cls(base_url, api_key)
 
     def replace_rules(self, rules: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

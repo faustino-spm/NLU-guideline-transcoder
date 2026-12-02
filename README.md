@@ -2,12 +2,9 @@
 
 Tick rows in a Lark Base grid, click a link in Lark, and the backend runs each ticked row through
 an LLM and attaches the generated CSV(s) in the grid's `Output CSV for NLU` column (as well as
-streaming instant download links in the browser). Supported providers are configured in `llm.py` via
-`LLM_PROVIDER`: `"nanogpt"` (default, OpenAI-compatible endpoint using `google/gemini-4-hydrogen`
-with `reasoning_effort="high"`), `"openai"` (any OpenAI-compatible `/chat/completions` endpoint),
-`"gemini"` (Google Gemini native `generateContent` API using `GEMINI_API_KEY`), and `"stub"` (a
-fixed CSV describing its inputs, for testing Lark wiring without calling an API). To switch
-providers, change `LLM_PROVIDER` in `llm.py` (or set the `LLM` env var) and redeploy.
+streaming instant download links in the browser). Gemini is the default provider, using the native
+Gemini API with `gemini-4-hydrogen` and medium thinking. Other supported providers are configured
+through `LLM=nanogpt`, `LLM=openai`, or `LLM=stub`; see `.env.example` for their settings.
 
 The app keeps nothing on disk or in memory between requests. The grid's `Status` and
 `Output CSV for NLU` columns are the only state, so it runs on serverless hosts such as Vercel where
@@ -64,7 +61,7 @@ The transcoder accepts both the 14-column CSV schema and the current 15-column s
    once it has a Base or docs scope enabled. Without this step every call fails with
    `403 / 91403 Forbidden`, even with the scope released.
 3. Copy `.env.example` to `.env` and fill in `LARK_APP_ID`, `LARK_APP_SECRET`, `BASE_APP_TOKEN`,
-   `TABLE_ID`, `NANOGPT_API_KEY` (from NanoGPT), and the sign-in settings from the next section.
+   `TABLE_ID`, `GEMINI_API_KEY`, and the sign-in settings from the next section.
 4. Install dependencies: `pip install -r requirements-dev.txt`.
 
 Check the setup (prints the row count, any missing columns, and the ticked rows):
@@ -127,13 +124,33 @@ uvicorn app:app --port 8000
 Open `http://localhost:8000/run` and sign in. `app.py` builds the app from `.env` when it is
 imported.
 
+### Expose the local app through ngrok
+
+Ngrok is a tunnel to the local process, not a process manager. Keep Uvicorn and ngrok running, and
+use a reserved ngrok domain if the Lark link must remain stable:
+
+```
+uvicorn app:app --port 8000
+ngrok http --domain=<your-reserved-domain> 8000
+```
+
+Set the callback to the public HTTPS URL before starting Uvicorn:
+
+```
+LARK_REDIRECT_URI=https://<your-ngrok-domain>/oauth/callback
+```
+
+Register that exact callback URL in the Lark developer console. A temporary ngrok URL requires a
+new `LARK_REDIRECT_URI`, a matching Lark redirect entry, and an application restart whenever it
+changes. HTTPS makes the session cookie secure, as required for a public tunnel.
+
 ## Deploy to Vercel
 
 1. Create a Vercel project from this folder (Git import, or `vercel deploy`). Vercel finds `app.py`
    and the `app` in it, and installs `requirements.txt`. `requirements-dev.txt`, `tests/` and `.env`
    are left out by `.vercelignore`.
 2. In the project's Environment Variables, set `LARK_APP_ID`, `LARK_APP_SECRET`, `BASE_APP_TOKEN`,
-   `TABLE_ID`, `LARK_REDIRECT_URI`, `SESSION_SECRET`, `LARK_TENANT_KEY`, `NANOGPT_API_KEY`. Optional:
+   `TABLE_ID`, `LARK_REDIRECT_URI`, `SESSION_SECRET`, `LARK_TENANT_KEY`, `GEMINI_API_KEY`. Optional:
    `RUN_BUDGET_SECONDS`, `LARK_UTC_OFFSET_HOURS`.
 3. Use the production domain for the link in Lark: `https://<your-project>.vercel.app/run`.
    Check that it opens in a private window without a Vercel login, and then goes to Lark's sign-in page.
@@ -155,11 +172,11 @@ Edits to `prompt.txt` or `prompts/` take effect after a redeploy, because the fi
 | `403 / 91403 Forbidden` from `python lark_base.py list`, or the link page says "Cannot read the grid" | The app is not a member of the Base. Do setup step 2. Adding the scope alone does not fix it. |
 | `python lark_base.py list` reports a missing column | Add it to the grid with the exact name from "The grid", or fix the constant in `lark_base.py`. |
 | Row ends `Failed` with `Lark API error 1061044 ... parent node not exist` | The upload target is wrong. For a Base opened from a wiki, the app must be able to read the wiki node to find the Base's own token. Check that the app can open the wiki page the Base sits in. |
-| Row ends `Failed` with `NanoGPT returned 429` | Rate limit or quota exceeded. The call was already retried twice. Wait, tick the row again, or switch `LLM_PROVIDER`. |
+| Row ends `Failed` with a provider `429` | Rate limit or quota exceeded. The call was already retried twice. Wait, tick the row again, or switch `LLM`. |
 | Row ends `Failed` with `no usable CSV` or `cut off` | The model's reply was not a CSV with a header and consistent columns, or it hit its output limit. Make the prompt more specific, or split the attachment. |
 | Row stays `Queued` and unticked | The run was cut off (the host's time limit, or the process stopped) while this row was running. Tick it again. |
 | The run page says rows are "still ticked" | The time budget ran out before they were reached, or they could not be claimed. Click Run again. |
-| Server exits at startup with `NANOGPT_API_KEY is not set` | Add the key to `.env` or the Vercel environment, or set `LLM=stub` to run without NanoGPT. |
+| Server exits at startup with `GEMINI_API_KEY is not set` | Add the key to `.env`, or set `LLM=stub` to run without an external provider. |
 | Server exits at startup with `Missing environment variables: ... LARK_REDIRECT_URI` or `SESSION_SECRET` | Set them (see "Who can open the pages"). The pages must never be open to everyone. |
 | Sign-in ends on a page saying `LARK_TENANT_KEY is not set` | Expected on the first sign-in. Copy the `tenant_key` it shows into `LARK_TENANT_KEY` and restart. |
 | Sign-in ends on "only for members of the organization" | The signed-in Lark account belongs to another organization than `LARK_TENANT_KEY`. |
@@ -175,10 +192,11 @@ Edits to `prompt.txt` or `prompts/` take effect after a redeploy, because the fi
 - Two runs started at the same moment on different server instances can pick the same row. The claim
   step makes this unlikely, not impossible. Two runs in one process are refused.
 - The reason a row failed is shown on the page of the run that processed it (and in the host's logs), not in the grid.
-- Attachments are sent to the configured LLM provider (NanoGPT `google/gemini-4-hydrogen` by default). Use only non-confidential files if required by your data policy.
-- A reply that is not a valid CSV (no data rows, or rows with a different column count than the
-  header) is asked for once more; after the second try the row is `Failed`. A reply cut off at the
-  output limit also fails the row.
+- Attachments are sent to the configured LLM provider (Gemini `gemini-4-hydrogen` with medium thinking by default). Use only non-confidential files if required by your data policy.
+- A reply that is not a valid CSV, does not match the active rule schema, or contains an
+  unrequested disposition fails before anything is uploaded. A reply with a structural CSV error is
+  asked for once more; after the second try the row is `Failed`. A reply cut off at the output limit
+  also fails the row.
 - Prompt templates in `prompts/` (and legacy `prompt.txt`) substitute `{date}` and `{sub_campaign}` with the row's values.
 - Supported attachment types: PDF, Word, PowerPoint, Excel and OpenDocument files, TXT, MD, HTML,
   CSV, PNG, JPEG, WebP. Anything else fails the row with `unsupported attachment type`.
@@ -199,7 +217,7 @@ python -m pytest
 | `lark_auth.py` | Sign-in with Lark: authorization code with PKCE, tenant check, signed session cookies |
 | `pipeline.py` | Row model, `run_ticked_rows()` / `process_ticked_rows()`, and the command-line entry point |
 | `prompts.py`, `prompts/` | Modular disposition prompt registry, prompt composition, and Stage 2 chaining |
-| `llm.py` | LLM interface, provider switch (`LLM_PROVIDER`), stub, OpenAI-compatible client (`OpenAICompatibleLLM` / `NanoGPTLLM`), and Google Gemini client (`GeminiLLM`) |
+| `llm.py` | LLM interface, provider switch (`LLM`), stub, OpenAI-compatible client (`OpenAICompatibleLLM` / `NanoGPTLLM`), and Google Gemini client (`GeminiLLM`) |
 | `lark_base.py` | Base client (tenant token, list/update records, attachment download and upload), settings, `.env` loading, column names |
 | `vercel.json`, `.vercelignore`, `.python-version`, `requirements.txt` | Vercel deployment settings. `requirements-dev.txt` adds `uvicorn` and `pytest` for local work |
 | `lark-prototype-research.md` | Earlier design research (superseded by this README) |
@@ -207,4 +225,7 @@ python -m pytest
 
 ## Rule CSV schema (v1 / v2)
 
-Set \RULE_SCHEMA\ in \prompts.py\ (or the \RULE_SCHEMA\ env var) and redeploy to switch. \1\ (default) is the 14-column CSV. \2\ adds an \Intent Definition\ column right after \Intent\, using \prompts/v2/_base.txt\ and \prompts/v2/_chained_base.txt\. The disposition blocks are shared. Stored-baseline checks in \pipeline.py\ still expect the 14-column header, so under \2\ they fall back to the ungrounded call (deferred).
+Set `RULE_SCHEMA` in the environment and restart the app to switch schemas. The default is v2, a
+15-column CSV that adds `Intent Definition` after `Intent`. Set `RULE_SCHEMA=v1` for the 14-column
+layout. Both schemas are accepted for stored RPC + PTP baselines, and the active schema is required
+for newly generated output. The disposition blocks are shared.

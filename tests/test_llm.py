@@ -87,7 +87,7 @@ def test_request_carries_key_model_files_and_prompt(tmp_path):
     assert "test-key" not in str(request.url)
     body = fake.bodies[0]
     assert body["model"] == "google/gemini-4-hydrogen"
-    assert body["reasoning_effort"] == "high"
+    assert body["reasoning_effort"] == "medium"
     assert body["messages"][0]["role"] == "system"
     assert "CSV only" in body["messages"][0]["content"]
     parts = body["messages"][1]["content"]
@@ -488,7 +488,7 @@ def test_gemini_request_carries_key_header_model_files_and_prompt(tmp_path):
     assert request.headers["x-goog-api-key"] == "gem-test-key"
     assert "gem-test-key" not in str(request.url)
     body = fake.bodies[0]
-    assert body["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "high"}}
+    assert body["generationConfig"] == {"thinkingConfig": {"thinkingLevel": "medium"}}
     assert "CSV only" in body["system_instruction"]["parts"][0]["text"]
     parts = body["contents"][0]["parts"]
     assert parts[0] == {"text": "Attachment (0_note.txt):\nhello"}
@@ -572,13 +572,13 @@ def env(monkeypatch):
     return monkeypatch
 
 
-def test_llm_from_env_defaults_to_nanogpt_with_hydrogen_high(env):
+def test_llm_from_env_defaults_to_nanogpt_with_hydrogen_medium(env):
     env.setenv("NANOGPT_API_KEY", " key ")
     chosen = llm.llm_from_env()
     assert isinstance(chosen, NanoGPTLLM)
     assert chosen.model == "google/gemini-4-hydrogen"
     assert chosen.url == NANOGPT_URL
-    assert chosen.reasoning_effort == "high"
+    assert chosen.reasoning_effort == "medium"
     assert chosen._http.headers["authorization"] == "Bearer key"
 
 

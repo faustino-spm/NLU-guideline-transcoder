@@ -49,7 +49,7 @@ from lark_auth import (
     Session,
 )
 from lark_base import BaseClient, ConfigError, LarkApiError, client_from_env, load_dotenv
-from llm import LLM, llm_from_env
+from llm import LLM, StubLLM, llm_from_env
 from phoenix_client import PhoenixClient
 from pipeline import (
     STATUS_FAILED,
@@ -265,7 +265,8 @@ def _form_value(form: dict[str, list[str]], name: str) -> str:
 
 def create_app(client: BaseClient, llm: LLM, login: LarkLogin,
                budget_seconds: float = DEFAULT_BUDGET_SECONDS,
-               phoenix: PhoenixClient | None = None) -> FastAPI:
+               phoenix: PhoenixClient | None = None,
+               strict_rule_output: bool = True) -> FastAPI:
     # No /docs or /openapi.json: the service is reachable from the internet.
     app = FastAPI(title="Row processor", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(SecurityHeaders)
@@ -300,7 +301,12 @@ def create_app(client: BaseClient, llm: LLM, login: LarkLogin,
             results: list[RowResult] = []
             try:
                 for result in run_ticked_rows(
-                    client, llm, budget_seconds, selected_prompts=selected, phoenix=phoenix
+                    client,
+                    llm,
+                    budget_seconds,
+                    selected_prompts=selected,
+                    phoenix=phoenix,
+                    strict_rule_output=strict_rule_output,
                 ):
                     results.append(result)
                     yield _result_row(result)
@@ -434,10 +440,12 @@ def app_from_env() -> FastAPI:
         budget = 0.0
     if budget <= 0:
         raise ConfigError(f"RUN_BUDGET_SECONDS must be a positive number, got {raw!r}")
+    llm = llm_from_env()
     return create_app(
         client_from_env(),
-        llm_from_env(),
+        llm,
         LarkLogin(AuthConfig.from_env()),
         budget,
         PhoenixClient.from_env(),
+        strict_rule_output=not isinstance(llm, StubLLM),
     )

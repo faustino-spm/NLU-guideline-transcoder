@@ -9,6 +9,7 @@ from llm import StubLLM
 
 
 def run(client, llm, **kwargs):
+    kwargs.setdefault("strict_rule_output", False)
     return pipeline.process_ticked_rows(client, llm, **kwargs)
 
 
@@ -156,7 +157,7 @@ def test_a_row_ticked_while_the_run_is_going_is_picked_up():
 
 def test_results_are_yielded_one_row_at_a_time():
     client = FakeClient([record("r1"), record("r2")])
-    results = pipeline.run_ticked_rows(client, RecordingLLM())
+    results = pipeline.run_ticked_rows(client, RecordingLLM(), strict_rule_output=False)
     assert next(results).record_id == "r1"
     assert status_of(client, "r1") == "Integrated"
     assert status_of(client, "r2") == "Not Processed"  # r2 is not even claimed yet
@@ -171,7 +172,7 @@ def test_no_new_row_starts_after_the_time_budget_and_the_rest_stay_ticked():
 
     client = FakeClient([record("r1"), record("r2"), record("r3")])
     results = list(pipeline.run_ticked_rows(client, RecordingLLM(on_call=slow), budget_seconds=150,
-                                            clock=lambda: clock[0]))
+                                            clock=lambda: clock[0], strict_rule_output=False))
     assert [r.record_id for r in results] == ["r1", "r2"]  # r2 started at 100s, r3 would start at 200s
     assert client.records["r3"]["fields"][FIELD_PROCESS] is True
     assert status_of(client, "r3") == "Not Processed"
@@ -204,7 +205,11 @@ def test_a_run_that_cannot_read_the_grid_still_sets_finished_at():
 
 def test_cmd_run_prints_a_summary_and_returns_1_when_a_row_failed(capsys):
     client = FakeClient([record("r1", sub_campaign="bad"), record("r2")])
-    code = pipeline.cmd_run(client, RecordingLLM(fail_for_sub_campaign="bad", csv_text="h\nv\n"))
+    code = pipeline.cmd_run(
+        client,
+        RecordingLLM(fail_for_sub_campaign="bad", csv_text="h\nv\n"),
+        strict_rule_output=False,
+    )
     out = capsys.readouterr().out
     assert code == 1
     assert "Processed 2 row(s): 1 Integrated, 1 Failed." in out
@@ -263,14 +268,14 @@ def test_rerunning_single_disposition_preserves_other_disposition_attachments():
             return self.csv_by_call.pop(0)
 
     initial_csv = (
-        "Rule Name,Placement Name\n"
-        "CLASS_A_RIGHT_PARTY_CONTACT,default_placement\n"
-        "CLASS_A_PTP,default_placement\n"
-        "CLASS_A_UNRELATED,default_placement\n"
+        f"{HEADER_14}\n"
+        f"{_rule_row('CLASS_A_RIGHT_PARTY_CONTACT', 'Opening')}\n"
+        f"{_rule_row('CLASS_A_PTP', 'Payment')}\n"
+        f"{_rule_row('CLASS_A_UNRELATED', 'Unrelated')}\n"
     )
     rerun_unrelated_csv = (
-        "Rule Name,Placement Name\n"
-        "CLASS_A_UNRELATED,default_placement\n"
+        f"{HEADER_14}\n"
+        f"{_rule_row('CLASS_A_UNRELATED', 'Unrelated')}\n"
     )
     client = FakeClient([record("rec1")])
     llm = DispositionLLM([initial_csv, rerun_unrelated_csv])
@@ -280,6 +285,7 @@ def test_rerunning_single_disposition_preserves_other_disposition_attachments():
         client,
         llm,
         selected_prompts=prompts.resolve_prompts(["rpc_ptp", "unrelated"]),
+        strict_rule_output=False,
     )
     assert client.records["rec1"]["fields"][FIELD_OUTPUT] == [
         {"file_token": "up1"},  # RIGHT_PARTY_CONTACT
@@ -293,6 +299,7 @@ def test_rerunning_single_disposition_preserves_other_disposition_attachments():
         client,
         llm,
         selected_prompts=prompts.resolve_prompts(["unrelated"]),
+        strict_rule_output=False,
     )
     assert client.records["rec1"]["fields"][FIELD_OUTPUT] == [
         {"file_token": "up1"},  # preserved RIGHT_PARTY_CONTACT
@@ -325,6 +332,7 @@ def test_rerunning_disposition_replaces_stale_named_file_without_touching_simila
         client,
         llm,
         selected_prompts=prompts.resolve_prompts(["rpc_ptp"]),
+        strict_rule_output=False,
     )
     assert client.records["rec1"]["fields"][FIELD_OUTPUT] == [
         {"file_token": "tok_fu"},  # PTP_FOLLOW_UP is NOT treated as _PTP
@@ -456,7 +464,12 @@ def test_chained_execution_runs_call2_on_call1_csv_without_files():
 
     selected = prompts.resolve_prompts(["rpc_ptp", "follow_up", "claiming_paid", "unrelated"])
     client = FakeClient([record("r1")])
-    report = pipeline.process_ticked_rows(client, PromptAwareLLM(), selected_prompts=selected)
+    report = pipeline.process_ticked_rows(
+        client,
+        PromptAwareLLM(),
+        selected_prompts=selected,
+        strict_rule_output=False,
+    )
 
     assert len(calls) == 2
     assert calls[0][0] == ["1_r1.pdf"]
@@ -492,7 +505,12 @@ def test_cmd_run_writes_combined_and_sliced_csvs(tmp_path):
         "A_RIGHT_PARTY_CONTACT,default_placement\n"
         "A_PTP,default_placement\n"
     )
-    code = pipeline.cmd_run(FakeClient([record("r1")]), RecordingLLM(csv_text=csv_text), output_dir=tmp_path)
+    code = pipeline.cmd_run(
+        FakeClient([record("r1")]),
+        RecordingLLM(csv_text=csv_text),
+        output_dir=tmp_path,
+        strict_rule_output=False,
+    )
     assert code == 0
     assert (tmp_path / "2026-03-01_r1.csv").is_file()
     assert (tmp_path / "2026-03-01_r1_A_RIGHT_PARTY_CONTACT.csv").is_file()
@@ -592,16 +610,17 @@ def test_non_rpc_selection_without_a_baseline_runs_ungrounded_and_is_labelled():
     assert "ungrounded (no stored RPC + PTP CSV" in result.detail
 
 
-def test_an_unusable_stored_baseline_falls_back_to_the_ungrounded_call():
+def test_an_unusable_stored_baseline_fails_closed_before_calling_the_llm():
     import prompts
 
     client = _baseline_record(rpc="Rule Name,Placement Name\nCLASS_A_RIGHT_PARTY_CONTACT,x\n")
     llm = PromptLLM(f"{HEADER_14}\n{_rule_row('CLASS_A_REMINDER_X', 'Greets the client')}\n")
     report = run(client, llm, selected_prompts=prompts.resolve_prompts(["reminder"]))
 
-    assert "Stage 1 Baseline CSV" not in llm.calls[0][1]
-    assert report.results[0].status == "Integrated"
-    assert "ungrounded (stored RPC + PTP CSV unusable" in report.results[0].detail
+    assert llm.calls == []
+    assert report.results[0].status == "Failed"
+    assert "supported rule CSV" in report.results[0].detail
+    assert client.uploads == {}
 
 
 def test_mismatched_baseline_slugs_are_not_used():

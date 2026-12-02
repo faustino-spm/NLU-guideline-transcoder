@@ -43,13 +43,14 @@ from lark_base import (
     field_text,
     ms_to_date,
 )
-from llm import LLM, llm_from_env
-from nlu_rules import RULE_CSV_COLUMNS_V2, csv_slices_to_rules
+from llm import LLM, StubLLM, llm_from_env
+from nlu_rules import RULE_CSV_COLUMNS_V2, csv_slices_to_rules, csv_to_rules
 from phoenix_client import PhoenixClient
 from prompts import (
     DEFAULT_PROMPT_IDS,
     PROMPTS,
     PromptSpec,
+    active_schema,
     compose_chained_prompt,
     compose_prompt,
     resolve_prompts,
@@ -242,8 +243,6 @@ def download_attachments(client: BaseClient, row: Row, folder: Path) -> list[Pat
     return files
 
 
-# -- stored RPC + PTP baseline -----------------------------------------------
-
 RULE_CSV_COLUMNS: tuple[str, ...] = (
     "Rule Name", "Placement Name", "Passing Score", "Speaker", "Component", "Component Score",
     "Component Condition ID", "Checklist Name", "Intent", "Special Condition",
@@ -252,6 +251,53 @@ RULE_CSV_COLUMNS: tuple[str, ...] = (
 )
 RPC_SUFFIX = "_RIGHT_PARTY_CONTACT"
 PTP_SUFFIX = "_PTP"
+
+
+class BaselineError(ValueError):
+    """A stored baseline exists but cannot safely be used."""
+
+
+def sub_campaign_slug(value: str) -> str:
+    """Convert the grid's sub-campaign label to the slug used in rule names."""
+    return re.sub(r"[^A-Za-z0-9]+", "_", value).strip("_").upper()
+
+
+def _active_rule_columns() -> tuple[str, ...]:
+    return RULE_CSV_COLUMNS_V2 if active_schema() == "v2" else RULE_CSV_COLUMNS
+
+
+def validate_rule_csv(csv_text: str, row: Row, specs: Sequence[PromptSpec]) -> None:
+    """Validate a generated CSV before it can be uploaded or ingested."""
+    try:
+        parsed = [values for values in csv.reader(io.StringIO(csv_text), strict=True) if values]
+    except csv.Error as exc:
+        raise ValueError(f"generated CSV is not valid CSV: {exc}") from exc
+
+    expected_header = _active_rule_columns()
+    if not parsed or tuple(parsed[0]) != expected_header:
+        raise ValueError(
+            f"generated CSV header does not match the active {active_schema()} rule schema"
+        )
+    if len(parsed) < 2:
+        raise ValueError("generated rule CSV contains no data rows")
+
+    # This validates row widths, required fields, numeric fields, and finite values.
+    csv_to_rules(csv_text)
+
+    slug = sub_campaign_slug(row.sub_campaign)
+    if not slug:
+        raise ValueError("row has no sub-campaign slug for rule validation")
+    allowed = {f"{slug}_{suffix}" for spec in specs for suffix in spec.rule_suffixes}
+    actual = {values[0].strip() for values in parsed[1:] if values and values[0].strip()}
+    if actual != allowed:
+        unexpected = sorted(actual - allowed)
+        missing = sorted(allowed - actual)
+        details = []
+        if unexpected:
+            details.append(f"unexpected rule name(s): {', '.join(unexpected)}")
+        if missing:
+            details.append(f"missing rule name(s): {', '.join(missing)}")
+        raise ValueError("generated CSV disposition mismatch: " + "; ".join(details))
 
 
 def find_baseline_outputs(row: Row) -> tuple[Attachment, Attachment] | None:
@@ -283,26 +329,35 @@ def _check_baseline_part(text: str, suffix: str) -> list[list[str]]:
 
 
 def load_baseline(client: BaseClient, row: Row, folder: Path) -> tuple[str | None, str]:
-    """Download and check the row's stored RPC + PTP CSVs. Returns (merged CSV or None, note)."""
+    """Download and check the row's stored RPC + PTP CSVs.
+
+    A missing pair is allowed to use ungrounded generation. Once a pair is present,
+    every read and validation error is fatal so a transient failure cannot silently
+    change the generation mode.
+    """
     found = find_baseline_outputs(row)
     if found is None:
         return None, "no stored RPC + PTP CSV"
-    try:
-        texts = []
-        for suffix, item in zip((RPC_SUFFIX, PTP_SUFFIX), found):
-            path = client.download_media(item.file_token, folder / f"baseline_{safe_name(item.name)}")
-            text = path.read_bytes().decode("utf-8-sig")
-            _check_baseline_part(text, suffix)
-            texts.append(text)
-        rpc_rules = {r[0].strip() for r in csv.reader(io.StringIO(texts[0])) if r}
-        ptp_rules = {r[0].strip() for r in csv.reader(io.StringIO(texts[1])) if r}
-        rpc_prefixes = {name[: -len(RPC_SUFFIX)] for name in rpc_rules if name.endswith(RPC_SUFFIX)}
-        ptp_prefixes = {name[: -len(PTP_SUFFIX)] for name in ptp_rules if name.endswith(PTP_SUFFIX)}
-        if rpc_prefixes != ptp_prefixes:
-            raise ValueError("stored RPC and PTP CSVs use different sub-campaign slugs")
-        return merge_csvs(texts), "stored RPC + PTP baseline"
-    except Exception as exc:  # an unusable baseline falls back to the ungrounded single call
-        return None, f"stored RPC + PTP CSV unusable: {exc}"
+
+    texts = []
+    for suffix, item in zip((RPC_SUFFIX, PTP_SUFFIX), found):
+        path = client.download_media(item.file_token, folder / f"baseline_{safe_name(item.name)}")
+        text = path.read_bytes().decode("utf-8-sig")
+        _check_baseline_part(text, suffix)
+        texts.append(text)
+
+    rpc_rules = {r[0].strip() for r in csv.reader(io.StringIO(texts[0])) if r}
+    ptp_rules = {r[0].strip() for r in csv.reader(io.StringIO(texts[1])) if r}
+    rpc_prefixes = {name[: -len(RPC_SUFFIX)] for name in rpc_rules if name.endswith(RPC_SUFFIX)}
+    ptp_prefixes = {name[: -len(PTP_SUFFIX)] for name in ptp_rules if name.endswith(PTP_SUFFIX)}
+    if rpc_prefixes != ptp_prefixes:
+        raise BaselineError("stored RPC and PTP CSVs use different sub-campaign slugs")
+    expected_slug = sub_campaign_slug(row.sub_campaign)
+    if expected_slug and rpc_prefixes != {expected_slug}:
+        raise BaselineError(
+            f"stored RPC and PTP CSVs do not belong to sub-campaign {expected_slug}"
+        )
+    return merge_csvs(texts), "stored RPC + PTP baseline"
 
 
 def drop_baseline_rules(csv_text: str) -> str:
@@ -400,6 +455,7 @@ def _process_row(
     row: Row,
     selected_prompts: tuple[PromptSpec, ...] | None = None,
     phoenix: PhoenixClient | None = None,
+    strict_rule_output: bool = True,
 ) -> RowResult:
     """Download, run the LLM, attach the CSV(s) and mark the row Integrated. Any error marks it Failed.
 
@@ -450,6 +506,8 @@ def _process_row(
                     raise ValueError("the LLM returned an empty CSV")
                 detail = f"{len(files)} file(s) read"
         slices = slice_csv_by_rule_name(row, csv_text)
+        if strict_rule_output:
+            validate_rule_csv(csv_text, row, specs)
         if slices:
             detail = f"{detail} · {len(slices)} disposition(s)"
         name = csv_file_name(row)
@@ -499,6 +557,7 @@ def run_ticked_rows(
     clock: Callable[[], float] = time.monotonic,
     selected_prompts: tuple[PromptSpec, ...] | None = None,
     phoenix: PhoenixClient | None = None,
+    strict_rule_output: bool = True,
 ) -> Iterator[RowResult]:
     """Process ticked rows one at a time, yielding each row's result as soon as it is done.
 
@@ -529,7 +588,14 @@ def run_ticked_rows(
                 prompt_ids=prompt_ids,
             )
             continue
-        yield _process_row(client, llm, row, selected_prompts=specs, phoenix=phoenix)
+        yield _process_row(
+            client,
+            llm,
+            row,
+            selected_prompts=specs,
+            phoenix=phoenix,
+            strict_rule_output=strict_rule_output,
+        )
 
 
 def process_ticked_rows(
@@ -539,11 +605,19 @@ def process_ticked_rows(
     report: RunReport | None = None,
     selected_prompts: tuple[PromptSpec, ...] | None = None,
     phoenix: PhoenixClient | None = None,
+    strict_rule_output: bool = True,
 ) -> RunReport:
     """Run `run_ticked_rows` to the end and collect the results. Pass a `report` to fill your own."""
     report = report if report is not None else RunReport()
     try:
-        for result in run_ticked_rows(client, llm, budget_seconds, selected_prompts=selected_prompts, phoenix=phoenix):
+        for result in run_ticked_rows(
+            client,
+            llm,
+            budget_seconds,
+            selected_prompts=selected_prompts,
+            phoenix=phoenix,
+            strict_rule_output=strict_rule_output,
+        ):
             report.results.append(result)
         report.remaining = len(ticked_rows(client))
     finally:
@@ -581,8 +655,15 @@ def cmd_run(
     output_dir: Path | None = None,
     selected_prompts: tuple[PromptSpec, ...] | None = None,
     phoenix: PhoenixClient | None = None,
+    strict_rule_output: bool = True,
 ) -> int:
-    report = process_ticked_rows(client, llm, selected_prompts=selected_prompts, phoenix=phoenix)
+    report = process_ticked_rows(
+        client,
+        llm,
+        selected_prompts=selected_prompts,
+        phoenix=phoenix,
+        strict_rule_output=strict_rule_output,
+    )
     failed = [r for r in report.results if r.status == STATUS_FAILED]
     print(f"Processed {len(report.results)} row(s): "
           f"{len(report.results) - len(failed)} {STATUS_INTEGRATED}, {len(failed)} {STATUS_FAILED}.")
@@ -630,8 +711,16 @@ def main(argv: list[str] | None = None) -> int:
         selected = resolve_prompts(args.prompts)
         client = client_from_env()
         phoenix = PhoenixClient.from_env()
-        return cmd_dry_run(client) if args.dry_run else cmd_run(
-            client, llm_from_env(), args.output_dir, selected, phoenix
+        if args.dry_run:
+            return cmd_dry_run(client)
+        llm = llm_from_env()
+        return cmd_run(
+            client,
+            llm,
+            args.output_dir,
+            selected,
+            phoenix,
+            strict_rule_output=not isinstance(llm, StubLLM),
         )
     except (ConfigError, LarkApiError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)

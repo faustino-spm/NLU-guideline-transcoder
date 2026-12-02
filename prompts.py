@@ -22,7 +22,7 @@ CHAINED_BASE_PROMPT_FILE = PROMPTS_DIR / "_chained_base.txt"
 ATTACHMENT_GROUNDING_FILE = PROMPTS_DIR / "_attachment_grounding.txt"
 # Rule CSV schema: "v1" is the 14-column layout, "v2" adds an `Intent Definition` column after `Intent`.
 # Change this and redeploy to switch (or set the RULE_SCHEMA env var). Only the two base prompts differ.
-RULE_SCHEMA = "v1"
+RULE_SCHEMA = "v2"
 SCHEMA_BASE_DIRS = {"v1": PROMPTS_DIR, "v2": PROMPTS_DIR / "v2"}
 
 

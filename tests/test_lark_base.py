@@ -160,7 +160,7 @@ def test_list_fields_and_missing_fields():
     client = BaseClient(FakeTokens(), "APP", "TBL", http=http_client(handler))
     missing = lark_base.missing_fields(client.list_fields())
     assert missing == [lark_base.FIELD_SUBCAMPAIGN, lark_base.FIELD_ATTACHMENT, lark_base.FIELD_STATUS,
-                       lark_base.FIELD_OUTPUT]
+                       lark_base.FIELD_OUTPUT, lark_base.FIELD_NLU_INGESTION]
 
 
 def test_cmd_list_prints_ticked_rows_and_reports_missing_columns(capsys):

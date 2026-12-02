@@ -56,6 +56,7 @@ def make(records, llm=None, client=None, signed_in=True, login=None, **kwargs):
     client = client or FakeClient(records)
     llm = llm or CountingLLM()
     login = login or make_login()
+    kwargs.setdefault("strict_rule_output", False)
     site = TestClient(web.create_app(client, llm, login, **kwargs), follow_redirects=False)
     site.login = login
     site.csrf = CSRF
@@ -445,7 +446,7 @@ def test_status_lists_processed_rows_from_the_grid():
 def test_status_needs_no_memory_of_an_earlier_request():
     site, client, _ = make([record("r1")])
     post_run(site)
-    fresh = TestClient(web.create_app(client, CountingLLM(), site.login))  # a different instance
+    fresh = TestClient(web.create_app(client, CountingLLM(), site.login, strict_rule_output=False))  # a different instance
     sign_in_as(fresh, site.login)
     assert "Integrated" in fresh.get("/status").text
 
@@ -562,7 +563,7 @@ def test_app_from_env_reads_the_budget(env):
     env.setenv("RUN_BUDGET_SECONDS", "0.5")
     captured = {}
     real = web.create_app
-    env.setattr(web, "create_app", lambda *args: captured.update(budget=args[3]) or real(*args))
+    env.setattr(web, "create_app", lambda *args, **kwargs: captured.update(budget=args[3]) or real(*args, **kwargs))
     web.app_from_env()
     assert captured["budget"] == 0.5
 
@@ -570,7 +571,7 @@ def test_app_from_env_reads_the_budget(env):
 def test_app_from_env_defaults_the_budget(env):
     captured = {}
     real = web.create_app
-    env.setattr(web, "create_app", lambda *args: captured.update(budget=args[3]) or real(*args))
+    env.setattr(web, "create_app", lambda *args, **kwargs: captured.update(budget=args[3]) or real(*args, **kwargs))
     web.app_from_env()
     assert captured["budget"] == web.DEFAULT_BUDGET_SECONDS
 

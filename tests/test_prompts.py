@@ -68,16 +68,17 @@ def test_compose_chained_prompt_embeds_stage1_baseline_csv():
 
 
 def test_validate_prompts_exist_raises_config_error_when_missing(monkeypatch, tmp_path):
+    monkeypatch.setenv("RULE_SCHEMA", "v1")
     monkeypatch.setattr(prompts, "BASE_PROMPT_FILE", tmp_path / "missing_base.txt")
     with pytest.raises(ConfigError, match="Missing prompt file"):
         prompts.validate_prompts_exist()
 
 
-def test_v1_is_default_and_keeps_14_columns(monkeypatch):
+def test_v2_is_default_and_keeps_15_columns(monkeypatch):
     monkeypatch.delenv("RULE_SCHEMA", raising=False)
     text = prompts.compose_prompt(prompts.resolve_prompts(["rpc_ptp"]), date(2026, 11, 27), "TALA EDC")
-    assert "14 columns" in text
-    assert "Intent Definition" not in text
+    assert "15 columns" in text
+    assert "Intent Definition" in text
 
 
 def test_v2_adds_intent_definition_after_intent_in_both_base_prompts(monkeypatch):

@@ -2,8 +2,9 @@ import httpx
 import pytest
 
 import pipeline
+import prompts
 from fakes import FakeClient, FakePhoenix, record
-from lark_base import FIELD_NLU_INGESTION, FIELD_STATUS
+from lark_base import ConfigError, FIELD_NLU_INGESTION, FIELD_STATUS
 from nlu_rules import (
     RULE_CSV_COLUMNS_V1,
     RULE_CSV_COLUMNS_V2,
@@ -23,6 +24,10 @@ def v2_row(rule_name="CLASS_A_PTP", condition="1"):
         'opening_greeting_intent,"The agent greets the client.",,"Good","Bad",'
         '"The greeting was missing","Improve the greeting"'
     )
+
+
+def rpc_ptp_csv(condition="1"):
+    return f"{V2_HEADER}\n{v2_row('CLASS_A_RIGHT_PARTY_CONTACT', condition)}\n{v2_row('CLASS_A_PTP', condition)}\n"
 
 
 def test_csv_to_rules_maps_v2_and_ignores_intent_definition():
@@ -70,6 +75,26 @@ def test_csv_to_rules_rejects_malformed_rows(csv_text, message):
         csv_to_rules(csv_text)
 
 
+def test_pipeline_rejects_unrequested_rule_names_before_uploading():
+    csv_text = f"{V2_HEADER}\n{v2_row('CLASS_A_UNRELATED')}\n"
+    client = FakeClient([record("r1")])
+
+    report = pipeline.process_ticked_rows(client, RuleCsvLLM(csv_text))
+
+    assert report.results[0].status == "Failed"
+    assert "disposition mismatch" in report.results[0].detail
+    assert client.uploads == {}
+    assert client.records["r1"]["fields"][FIELD_STATUS] == "Failed"
+
+
+def test_phoenix_configuration_must_be_complete(monkeypatch):
+    monkeypatch.setenv("PHOENIX_API_BASE_URL", "https://phoenix.example")
+    monkeypatch.delenv("PHOENIX_INGEST_API_KEY", raising=False)
+
+    with pytest.raises(ConfigError, match="must be set together"):
+        PhoenixClient.from_env()
+
+
 def test_phoenix_client_sends_dedicated_bearer_key_and_payload():
     seen = {}
 
@@ -111,7 +136,7 @@ class RuleCsvLLM:
 
 
 def test_pipeline_ingests_generated_slices_after_attaching_them():
-    csv_text = f"{V2_HEADER}\n{v2_row()}\n"
+    csv_text = rpc_ptp_csv()
     client = FakeClient([record("r1")])
     phoenix = FakePhoenix(response={
         "replaced": [{"rule_name": "CLASS_A_PTP", "inserted": 1}],
@@ -120,15 +145,17 @@ def test_pipeline_ingests_generated_slices_after_attaching_them():
     report = pipeline.process_ticked_rows(client, RuleCsvLLM(csv_text), phoenix=phoenix)
 
     assert report.results[0].status == "Integrated"
-    assert report.results[0].ingestion.startswith("Ingested 1 rule row")
+    assert report.results[0].ingestion.startswith("Ingested 2 rule row")
     assert len(phoenix.calls) == 1
-    assert phoenix.calls[0][0]["rule_name"] == "CLASS_A_PTP"
+    assert {rule["rule_name"] for rule in phoenix.calls[0]} == {
+        "CLASS_A_RIGHT_PARTY_CONTACT", "CLASS_A_PTP"
+    }
     assert client.records["r1"]["fields"][FIELD_STATUS] == "Integrated"
-    assert "Ingested 1 rule row" in client.records["r1"]["fields"][FIELD_NLU_INGESTION]
+    assert "Ingested 2 rule row" in client.records["r1"]["fields"][FIELD_NLU_INGESTION]
 
 
 def test_ingestion_failure_keeps_generated_row_integrated():
-    csv_text = f"{V2_HEADER}\n{v2_row()}\n"
+    csv_text = rpc_ptp_csv()
     client = FakeClient([record("r1")])
     phoenix = FakePhoenix(error=RuntimeError("Phoenix unavailable"))
 
@@ -138,18 +165,20 @@ def test_ingestion_failure_keeps_generated_row_integrated():
     assert report.results[0].ingestion.startswith("Failed: RuntimeError")
     assert client.records["r1"]["fields"][FIELD_STATUS] == "Integrated"
     assert "Phoenix unavailable" in client.records["r1"]["fields"][FIELD_NLU_INGESTION]
-    assert client.records["r1"]["fields"][pipeline.FIELD_OUTPUT] == [{"file_token": "up1"}]
+    assert client.records["r1"]["fields"][pipeline.FIELD_OUTPUT] == [
+        {"file_token": "up1"}, {"file_token": "up2"}
+    ]
 
 
-def test_mapping_failure_attaches_csv_but_does_not_call_phoenix():
-    csv_text = f"{V2_HEADER}\n{v2_row(condition='not-an-integer')}\n"
+def test_mapping_failure_rejects_csv_before_uploading_or_ingesting():
+    csv_text = rpc_ptp_csv(condition="not-an-integer")
     client = FakeClient([record("r1")])
     phoenix = FakePhoenix()
 
     report = pipeline.process_ticked_rows(client, RuleCsvLLM(csv_text), phoenix=phoenix)
 
-    assert report.results[0].status == "Integrated"
-    assert report.results[0].ingestion.startswith("Failed: RuleMappingError")
+    assert report.results[0].status == "Failed"
+    assert "RuleMappingError" in report.results[0].detail
     assert phoenix.calls == []
-    assert client.records["r1"]["fields"][FIELD_STATUS] == "Integrated"
-    assert client.records["r1"]["fields"][pipeline.FIELD_OUTPUT] == [{"file_token": "up1"}]
+    assert client.records["r1"]["fields"][FIELD_STATUS] == "Failed"
+    assert pipeline.FIELD_OUTPUT not in client.records["r1"]["fields"]
