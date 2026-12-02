@@ -41,6 +41,7 @@ from pipeline import (
     RowResult,
     all_rows,
     describe,
+    find_baseline_outputs,
     run_ticked_rows,
     ticked_rows,
 )
@@ -61,6 +62,8 @@ STYLE = (
     ".prompt-desc{color:#555;font-size:.88rem;display:block;margin-left:1.5rem}"
     ".prompt-actions{margin:.5rem 0 .25rem}.prompt-actions button{font-size:.82rem;padding:.25rem .6rem;margin-right:.4rem}"
     ".hint{color:#555;font-size:.85rem;margin:.4rem 0 0}"
+    ".warn{background:#fff4e5;border:1px solid #f0b46c;padding:.5rem .7rem;margin:.6rem 0;font-size:.9rem}"
+    ".warn button{font-size:.82rem;padding:.2rem .55rem;margin-left:.3rem}"
     ".slice-item{margin-bottom:.55rem;padding-bottom:.45rem;border-bottom:1px solid #eee}"
     ".slice-item:last-child{border-bottom:none;margin-bottom:0;padding-bottom:0}"
 )
@@ -119,7 +122,29 @@ def _prompt_labels(prompt_ids: tuple[str, ...]) -> str:
     return ", ".join(PROMPTS_BY_ID[pid].label if pid in PROMPTS_BY_ID else pid for pid in prompt_ids)
 
 
-def _prompt_selector(selected: tuple[PromptSpec, ...]) -> str:
+def _baseline_warning(missing: int, selected_ids: set[str]) -> str:
+    """Steers the user to RPC + PTP when ticked rows have no stored baseline to ground on."""
+    if missing <= 0:
+        return ""
+    hidden = " hidden" if "rpc_ptp" in selected_ids else ""
+    return (
+        f'<div id="baseline-warn" class="warn"{hidden}>'
+        f"<strong>{missing} ticked row(s) have no stored RPC + PTP CSV.</strong> "
+        "Without RPC + PTP selected, their dispositions are generated without a baseline and the "
+        "model has to infer the shared sections on its own. Add RPC + PTP so the results are grounded. "
+        '<button type="button" onclick="var f=this.closest(\'fieldset\');'
+        "f.querySelector('input[value=rpc_ptp]').checked=true;syncBaseline(f)\">Add RPC + PTP</button>"
+        "</div>"
+    )
+
+
+SYNC_BASELINE_SCRIPT = (
+    "<script>function syncBaseline(f){var w=document.getElementById('baseline-warn');"
+    "if(w){w.hidden=f.querySelector('input[value=rpc_ptp]').checked;}}</script>"
+)
+
+
+def _prompt_selector(selected: tuple[PromptSpec, ...], missing_baseline: int = 0) -> str:
     selected_ids = {spec.id for spec in selected}
     options = []
     for spec in PROMPTS:
@@ -132,14 +157,17 @@ def _prompt_selector(selected: tuple[PromptSpec, ...]) -> str:
             f"</label>"
         )
     return (
-        "<fieldset><legend>Dispositions to generate</legend>"
+        SYNC_BASELINE_SCRIPT
+        + '<fieldset onchange="syncBaseline(this)"><legend>Dispositions to generate</legend>'
         + "".join(options)
         + '<div class="prompt-actions">'
-        '<button type="button" onclick="this.closest(\'fieldset\').querySelectorAll(\'input[name=prompt]\').forEach(c=>c.checked=true)">Select all</button>'
-        '<button type="button" onclick="this.closest(\'fieldset\').querySelectorAll(\'input[name=prompt]\').forEach(c=>c.checked=(c.value===\'rpc_ptp\'))">RPC + PTP only</button>'
+        '<button type="button" onclick="var f=this.closest(\'fieldset\');f.querySelectorAll(\'input[name=prompt]\').forEach(c=>c.checked=true);syncBaseline(f)">Select all</button>'
+        '<button type="button" onclick="var f=this.closest(\'fieldset\');f.querySelectorAll(\'input[name=prompt]\').forEach(c=>c.checked=(c.value===\'rpc_ptp\'));syncBaseline(f)">RPC + PTP only</button>'
         "</div>"
-        '<p class="hint">1–3 blocks run in one composed call; 4+ blocks including RPC + PTP automatically '
-        "chain Call 2 on top of Call 1&#39;s CSV to prevent drift. Outputs are sliced by Rule Name.</p>"
+        + _baseline_warning(missing_baseline, selected_ids)
+        + '<p class="hint">1–3 blocks run in one composed call; 4+ blocks including RPC + PTP automatically '
+        "chain Call 2 on top of Call 1&#39;s CSV to prevent drift. Without RPC + PTP, each row&#39;s "
+        "stored RPC + PTP CSV is used as the baseline when it exists. Outputs are sliced by Rule Name.</p>"
         "</fieldset>"
     )
 
@@ -249,7 +277,7 @@ def create_app(client: BaseClient, llm: LLM, run_key: str,
             body = (
                 _rows_table(rows)
                 + f'<form method="post" action="/run?key={quote(key)}" onsubmit="{onsubmit}">'
-                + _prompt_selector(selected)
+                + _prompt_selector(selected, sum(1 for r in rows if find_baseline_outputs(r) is None))
                 + f'<p><button type="submit">Run {len(rows)} row(s)</button></p></form>'
             )
         return HTMLResponse(_page("Process ticked rows", body + links(key)))

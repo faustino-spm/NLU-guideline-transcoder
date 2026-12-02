@@ -21,6 +21,7 @@ each request may land on a different instance.
    - the grid is read, and the first ticked row becomes `Status = Queued` with its box unticked, so a second run cannot pick it up again
    - the row's attachments are downloaded from Lark and passed to the LLM with the composed prompt blocks from `prompts/`
    - selecting 1–3 blocks runs a single composed LLM call; selecting 4+ blocks including `rpc_ptp` automatically chains Call 2 (non-RPC dispositions) on top of Call 1's `RPC + PTP` CSV to prevent structural drift and output truncation
+- when `rpc_ptp` is not selected, the row's stored `_RIGHT_PARTY_CONTACT.csv` and `_PTP.csv` outputs are downloaded and used as a locked baseline (one call, original attachments included, `prompts/_attachment_grounding.txt` added). Rows without a usable stored baseline still run with the plain single-call prompt and are labelled "ungrounded" in the run result; the run page warns about them before you click Run
    - the backend deterministically slices Phoenix AI 3 outputs by `Rule Name` so each disposition gets its own CSV (`<date>_<record_id>_<rule_name>.csv`), uploaded and attached in `Output CSV for NLU` (alongside instant **Download** / **Preview / Copy CSV** links on the page, and a **Download All** combined CSV link)
    - the row becomes `Integrated`, or `Failed` if anything went wrong, then the next ticked row starts
 4. A run starts no new row once `RUN_BUDGET_SECONDS` (default 150) have passed. Rows it did not reach stay ticked, and the page says how many. Click **Run** again to continue.

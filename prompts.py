@@ -17,6 +17,8 @@ from lark_base import ConfigError
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 BASE_PROMPT_FILE = PROMPTS_DIR / "_base.txt"
 CHAINED_BASE_PROMPT_FILE = PROMPTS_DIR / "_chained_base.txt"
+# Added to the chained prompt when the original attachments are sent with a stored RPC + PTP baseline.
+ATTACHMENT_GROUNDING_FILE = PROMPTS_DIR / "_attachment_grounding.txt"
 
 
 @dataclass(frozen=True)
@@ -119,7 +121,12 @@ def should_chain(specs: Sequence[PromptSpec]) -> bool:
 def validate_prompts_exist() -> None:
     """Raise ConfigError if any base or disposition prompt file is missing or empty."""
     root = Path(__file__).parent
-    required = [BASE_PROMPT_FILE, CHAINED_BASE_PROMPT_FILE, *(spec.path for spec in PROMPTS)]
+    required = [
+        BASE_PROMPT_FILE,
+        CHAINED_BASE_PROMPT_FILE,
+        ATTACHMENT_GROUNDING_FILE,
+        *(spec.path for spec in PROMPTS),
+    ]
     missing = []
     for path in required:
         if not path.is_file():
@@ -176,12 +183,19 @@ def compose_chained_prompt(
     baseline_csv: str,
     row_date: date | None,
     sub_campaign: str,
+    with_attachments: bool = False,
 ) -> str:
-    """Build Call 2's prompt to derive non-RPC dispositions on top of Call 1's RPC+PTP CSV."""
+    """Build the prompt that derives non-RPC dispositions on top of an RPC+PTP baseline CSV.
+
+    The baseline is Call 1's CSV in the chained run, or the row's stored RPC + PTP CSVs when
+    RPC + PTP is not selected. Pass `with_attachments=True` when the original attachments are
+    sent with the prompt, so the model knows how to use them next to the baseline.
+    """
     if not specs:
         raise ValueError("At least one non-RPC prompt block must be selected for chained derivation")
     sections = [
         _read_template(CHAINED_BASE_PROMPT_FILE),
+        *([_read_template(ATTACHMENT_GROUNDING_FILE)] if with_attachments else []),
         _scope_section(specs),
         *(_read_template(spec.path) for spec in specs),
         "## Stage 1 Baseline CSV (Locked Reference)\n" + baseline_csv.strip(),

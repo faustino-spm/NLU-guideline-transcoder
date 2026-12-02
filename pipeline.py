@@ -236,6 +236,81 @@ def download_attachments(client: BaseClient, row: Row, folder: Path) -> list[Pat
     return files
 
 
+# -- stored RPC + PTP baseline -----------------------------------------------
+
+RULE_CSV_COLUMNS: tuple[str, ...] = (
+    "Rule Name", "Placement Name", "Passing Score", "Speaker", "Component", "Component Score",
+    "Component Condition ID", "Checklist Name", "Intent", "Special Condition",
+    "Passing Component Remarks", "Failing Component Remarks", "Failing Intent Remarks",
+    "Fail Recommendation",
+)
+RPC_SUFFIX = "_RIGHT_PARTY_CONTACT"
+PTP_SUFFIX = "_PTP"
+
+
+def find_baseline_outputs(row: Row) -> tuple[Attachment, Attachment] | None:
+    """The row's stored RIGHT_PARTY_CONTACT and PTP CSVs in "Output CSV for NLU", if both exist.
+
+    Matched by file name suffix, so `_PTP_FOLLOW_UP.csv` or `_PTP_REMINDER.csv` never count as PTP.
+    When a suffix appears more than once, the last attachment wins.
+    """
+    rpc = ptp = None
+    for item in row.outputs:
+        lowered = item.name.lower()
+        if lowered.endswith(f"{RPC_SUFFIX.lower()}.csv"):
+            rpc = item
+        elif lowered.endswith(f"{PTP_SUFFIX.lower()}.csv"):
+            ptp = item
+    return (rpc, ptp) if rpc and ptp else None
+
+
+def _check_baseline_part(text: str, suffix: str) -> list[list[str]]:
+    parsed = [r for r in csv.reader(io.StringIO(text)) if r]
+    if len(parsed) < 2 or tuple(c.strip() for c in parsed[0]) != RULE_CSV_COLUMNS:
+        raise ValueError(f"stored {suffix.lstrip('_')} CSV is not a 14-column rule CSV")
+    for data_row in parsed[1:]:
+        if len(data_row) != len(RULE_CSV_COLUMNS) or not data_row[0].strip().endswith(suffix):
+            raise ValueError(f"stored {suffix.lstrip('_')} CSV has a malformed row")
+    return parsed
+
+
+def load_baseline(client: BaseClient, row: Row, folder: Path) -> tuple[str | None, str]:
+    """Download and check the row's stored RPC + PTP CSVs. Returns (merged CSV or None, note)."""
+    found = find_baseline_outputs(row)
+    if found is None:
+        return None, "no stored RPC + PTP CSV"
+    try:
+        texts = []
+        for suffix, item in zip((RPC_SUFFIX, PTP_SUFFIX), found):
+            path = client.download_media(item.file_token, folder / f"baseline_{safe_name(item.name)}")
+            text = path.read_bytes().decode("utf-8-sig")
+            _check_baseline_part(text, suffix)
+            texts.append(text)
+        rpc_rules = {r[0].strip() for r in csv.reader(io.StringIO(texts[0])) if r}
+        ptp_rules = {r[0].strip() for r in csv.reader(io.StringIO(texts[1])) if r}
+        rpc_prefixes = {name[: -len(RPC_SUFFIX)] for name in rpc_rules if name.endswith(RPC_SUFFIX)}
+        ptp_prefixes = {name[: -len(PTP_SUFFIX)] for name in ptp_rules if name.endswith(PTP_SUFFIX)}
+        if rpc_prefixes != ptp_prefixes:
+            raise ValueError("stored RPC and PTP CSVs use different sub-campaign slugs")
+        return merge_csvs(texts), "stored RPC + PTP baseline"
+    except Exception as exc:  # an unusable baseline falls back to the ungrounded single call
+        return None, f"stored RPC + PTP CSV unusable: {exc}"
+
+
+def drop_baseline_rules(csv_text: str) -> str:
+    """Remove RPC/PTP rows the model re-emitted, so the stored baseline is never overwritten."""
+    parsed = [r for r in csv.reader(io.StringIO(csv_text)) if r]
+    if len(parsed) < 2 or not parsed[0] or parsed[0][0].strip().lower() != "rule name":
+        return csv_text
+    kept = [
+        r for r in parsed[1:]
+        if not (r and (r[0].strip().endswith(RPC_SUFFIX) or r[0].strip().endswith(PTP_SUFFIX)))
+    ]
+    if not kept:
+        raise ValueError("the LLM returned only RPC/PTP rows, none for the requested dispositions")
+    return _write_csv(parsed[0], kept)
+
+
 def _fail(client: BaseClient, row: Row, exc: Exception,
           prompt_ids: tuple[str, ...] = DEFAULT_PROMPT_IDS) -> RowResult:
     detail = f"{type(exc).__name__}: {exc}"
@@ -322,6 +397,22 @@ def _process_row(
                     raise ValueError("the LLM returned an empty CSV")
                 csv_text = merge_csvs((baseline_csv, derived_csv))
                 detail = f"{len(files)} file(s) read (chained 2 calls)"
+            elif not any(spec.id == "rpc_ptp" for spec in specs):
+                baseline_csv, note = load_baseline(client, row, Path(tmp) / "baseline")
+                if baseline_csv is not None:
+                    prompt_text = compose_chained_prompt(
+                        specs, baseline_csv, row.date, row.sub_campaign, with_attachments=True,
+                    )
+                else:
+                    prompt_text = compose_prompt(specs, row.date, row.sub_campaign)
+                csv_text = _call_llm(llm, row.date, row.sub_campaign, files, prompt_text)
+                if not csv_text.strip():
+                    raise ValueError("the LLM returned an empty CSV")
+                if baseline_csv is not None:
+                    csv_text = drop_baseline_rules(csv_text)
+                    detail = f"{len(files)} file(s) read · grounded on {note}"
+                else:
+                    detail = f"{len(files)} file(s) read · ungrounded ({note}; select RPC + PTP to ground it)"
             else:
                 prompt_text = compose_prompt(specs, row.date, row.sub_campaign)
                 csv_text = _call_llm(llm, row.date, row.sub_campaign, files, prompt_text)

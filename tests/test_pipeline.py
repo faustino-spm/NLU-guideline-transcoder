@@ -504,3 +504,121 @@ def test_cli_list_prompts_prints_all_blocks(capsys):
     out = capsys.readouterr().out
     for pid in ("rpc_ptp", "follow_up", "reminder", "claiming_paid", "third_party_contact", "unrelated"):
         assert pid in out
+
+
+# -- stored RPC + PTP baseline when RPC + PTP is not selected -----------------
+
+HEADER_14 = ",".join(pipeline.RULE_CSV_COLUMNS)
+
+
+def _rule_row(rule_name: str, checklist: str) -> str:
+    return (f'{rule_name},default_placement,80,agent,"Opening",10,c1,"{checklist}",'
+            f'opening_greeting_intent,,"ok","bad","bad intent","fix it"')
+
+
+RPC_CSV = f"{HEADER_14}\n{_rule_row('CLASS_A_RIGHT_PARTY_CONTACT', 'Greets the client')}\n"
+PTP_CSV = f"{HEADER_14}\n{_rule_row('CLASS_A_PTP', 'Greets the client')}\n"
+
+
+def _baseline_record(rpc=RPC_CSV, ptp=PTP_CSV):
+    rec = record("r1", output=[
+        attachment("tok_rpc", "2026-02-01_r1_CLASS_A_RIGHT_PARTY_CONTACT.csv", 10, "text/csv"),
+        attachment("tok_ptp", "2026-02-01_r1_CLASS_A_PTP.csv", 10, "text/csv"),
+        attachment("tok_un", "2026-02-01_r1_CLASS_A_UNRELATED.csv", 10, "text/csv"),
+    ])
+    return FakeClient([rec], contents={"tok_rpc": rpc.encode(), "tok_ptp": ptp.encode()})
+
+
+class PromptLLM:
+    def __init__(self, csv_text: str):
+        self.csv_text = csv_text
+        self.calls = []
+
+    def generate_csv(self, row_date, sub_campaign, files, *, prompt_text=None):
+        self.calls.append(([f.name for f in files], prompt_text))
+        return self.csv_text
+
+
+def test_find_baseline_outputs_ignores_other_ptp_dispositions():
+    row = pipeline.parse_row(record("r1", output=[
+        attachment("a", "x_A_PTP_FOLLOW_UP.csv"),
+        attachment("b", "x_A_PTP_REMINDER.csv"),
+        attachment("c", "x_A_RIGHT_PARTY_CONTACT.csv"),
+    ]))
+    assert pipeline.find_baseline_outputs(row) is None
+
+
+def test_non_rpc_selection_is_grounded_on_the_stored_rpc_ptp_baseline_with_attachments():
+    import prompts
+
+    client = _baseline_record()
+    derived = (
+        f"{HEADER_14}\n"
+        f"{_rule_row('CLASS_A_PTP', 'Greets the client')}\n"  # re-emitted baseline row: dropped
+        f"{_rule_row('CLASS_A_PTP_FOLLOW_UP', 'Greets the client')}\n"
+    )
+    llm = PromptLLM(derived)
+    report = run(client, llm, selected_prompts=prompts.resolve_prompts(["follow_up"]))
+
+    assert len(llm.calls) == 1
+    files, prompt_text = llm.calls[0]
+    assert files == ["1_r1.pdf"]  # the original attachment is sent alongside the baseline
+    assert "Stage 1 Baseline CSV (Locked Reference)" in prompt_text
+    assert "CLASS_A_RIGHT_PARTY_CONTACT,default_placement" in prompt_text
+    assert "CLASS_A_PTP,default_placement" in prompt_text
+    assert "Attachments Provided Alongside the Baseline" in prompt_text
+    result = report.results[0]
+    assert result.status == "Integrated"
+    assert "grounded on stored RPC + PTP baseline" in result.detail
+    assert [s.rule_name for s in result.slices] == ["CLASS_A_PTP_FOLLOW_UP"]
+    assert [name for name, _ in client.uploads.values()] == ["2026-03-01_r1_CLASS_A_PTP_FOLLOW_UP.csv"]
+    # The stored RPC, PTP and Unrelated CSVs are kept; only the new disposition is added.
+    assert client.records["r1"]["fields"][FIELD_OUTPUT] == [
+        {"file_token": "tok_rpc"}, {"file_token": "tok_ptp"}, {"file_token": "tok_un"}, {"file_token": "up1"},
+    ]
+
+
+def test_non_rpc_selection_without_a_baseline_runs_ungrounded_and_is_labelled():
+    import prompts
+
+    client = FakeClient([record("r1")])
+    llm = PromptLLM(f"{HEADER_14}\n{_rule_row('CLASS_A_UNRELATED', 'Greets the client')}\n")
+    report = run(client, llm, selected_prompts=prompts.resolve_prompts(["unrelated"]))
+
+    assert len(llm.calls) == 1
+    assert "Stage 1 Baseline CSV" not in llm.calls[0][1]
+    result = report.results[0]
+    assert result.status == "Integrated"
+    assert "ungrounded (no stored RPC + PTP CSV" in result.detail
+
+
+def test_an_unusable_stored_baseline_falls_back_to_the_ungrounded_call():
+    import prompts
+
+    client = _baseline_record(rpc="Rule Name,Placement Name\nCLASS_A_RIGHT_PARTY_CONTACT,x\n")
+    llm = PromptLLM(f"{HEADER_14}\n{_rule_row('CLASS_A_REMINDER_X', 'Greets the client')}\n")
+    report = run(client, llm, selected_prompts=prompts.resolve_prompts(["reminder"]))
+
+    assert "Stage 1 Baseline CSV" not in llm.calls[0][1]
+    assert report.results[0].status == "Integrated"
+    assert "ungrounded (stored RPC + PTP CSV unusable" in report.results[0].detail
+
+
+def test_mismatched_baseline_slugs_are_not_used():
+    import prompts
+
+    other_ptp = f"{HEADER_14}\n{_rule_row('OTHER_PTP', 'Greets the client')}\n"
+    client = _baseline_record(ptp=other_ptp)
+    llm = PromptLLM(f"{HEADER_14}\n{_rule_row('CLASS_A_UNRELATED', 'x')}\n")
+    report = run(client, llm, selected_prompts=prompts.resolve_prompts(["unrelated"]))
+    assert "different sub-campaign slugs" in report.results[0].detail
+
+
+def test_rpc_ptp_selection_does_not_read_the_stored_baseline():
+    import prompts
+
+    client = _baseline_record()
+    llm = PromptLLM(f"{HEADER_14}\n{_rule_row('CLASS_A_RIGHT_PARTY_CONTACT', 'x')}\n"
+                    f"{_rule_row('CLASS_A_PTP', 'x')}\n")
+    run(client, llm, selected_prompts=prompts.resolve_prompts(["rpc_ptp", "follow_up"]))
+    assert "tok_rpc" not in client.downloads and "tok_ptp" not in client.downloads

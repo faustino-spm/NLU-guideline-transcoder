@@ -1,0 +1,5 @@
+## Attachments Provided Alongside the Baseline
+The original client attachment(s) are also provided with this request. The Stage 1 baseline CSV below was transcoded from them earlier and may have been reviewed and corrected by QA since.
+- The Stage 1 baseline CSV is **authoritative** for every shared row (Opening, PID, Soft Skills / Call Quality, Documentation, Compliance / ZTP gates, Closing, and `Risk Level`). Copy those rows verbatim as described in the Baseline-Lock Rules. Do NOT re-read the attachments to rename, re-word, re-weight, or "correct" any row that already exists in the baseline.
+- Use the attachments **only** to source criteria that belong to a requested disposition and are absent from the baseline (e.g., a 3PC-only, settlement-only, or follow-up-only section printed in the client form). Transcode those 1:1 from the client wording, then re-normalize scores as instructed.
+- If the attachments and the baseline disagree on a shared row, follow the baseline.

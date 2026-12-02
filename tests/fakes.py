@@ -56,11 +56,13 @@ class FakeClient:
     """In-memory stand-in for BaseClient. Records every update, download and upload."""
 
     def __init__(self, records: list[dict[str, Any]], fail_updates_for: set[str] | None = None,
-                 fail_downloads_for: set[str] | None = None, fail_uploads: bool = False):
+                 fail_downloads_for: set[str] | None = None, fail_uploads: bool = False,
+                 contents: dict[str, bytes] | None = None):
         self.records = {r["record_id"]: r for r in records}
         self.updates: list[tuple[str, dict[str, Any]]] = []
         self.downloads: list[str] = []
         self.uploads: dict[str, tuple[str, bytes]] = {}  # file token -> (file name, content)
+        self.contents = contents or {}  # file token -> bytes returned by download_media
         self.fail_updates_for = fail_updates_for or set()
         self.fail_downloads_for = fail_downloads_for or set()
         self.fail_uploads = fail_uploads
@@ -94,7 +96,13 @@ class FakeClient:
             raise RuntimeError(f"download refused for {file_token}")
         self.downloads.append(file_token)
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(f"bytes of {file_token}".encode())
+        if file_token in self.contents:
+            content = self.contents[file_token]
+        elif file_token in self.uploads:
+            content = self.uploads[file_token][1]
+        else:
+            content = f"bytes of {file_token}".encode()
+        dest.write_bytes(content)
         return dest
 
     def upload_media(self, file_name: str, content: bytes) -> str:

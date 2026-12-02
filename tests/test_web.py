@@ -364,3 +364,34 @@ def test_app_py_exposes_the_app_that_web_builds(monkeypatch):
         assert importlib.import_module("app").app is sentinel
     finally:
         sys.modules.pop("app", None)
+
+
+# -- RPC + PTP baseline warning ----------------------------------------------
+
+
+def test_run_page_warns_when_ticked_rows_have_no_rpc_ptp_baseline():
+    site, _, _ = make([
+        record("r1"),
+        record("r2", output=[
+            attachment("t1", "2026-03-01_r2_A_RIGHT_PARTY_CONTACT.csv", 10, "text/csv"),
+            attachment("t2", "2026-03-01_r2_A_PTP.csv", 10, "text/csv"),
+        ]),
+    ])
+    page = site.get(f"/run?key={KEY}&prompt=follow_up").text
+    assert 'id="baseline-warn" class="warn">' in page  # shown: RPC + PTP is not selected
+    assert "1 ticked row(s) have no stored RPC + PTP CSV" in page
+    assert "Add RPC + PTP" in page
+
+
+def test_baseline_warning_starts_hidden_when_rpc_ptp_is_selected():
+    site, _, _ = make([record("r1")])
+    page = site.get(f"/run?key={KEY}&prompt=rpc_ptp&prompt=follow_up").text
+    assert 'id="baseline-warn" class="warn" hidden>' in page
+
+
+def test_no_baseline_warning_when_every_ticked_row_has_a_baseline():
+    site, _, _ = make([record("r1", output=[
+        attachment("t1", "x_A_RIGHT_PARTY_CONTACT.csv", 10, "text/csv"),
+        attachment("t2", "x_A_PTP.csv", 10, "text/csv"),
+    ])])
+    assert 'id="baseline-warn"' not in site.get(f"/run?key={KEY}&prompt=follow_up").text
