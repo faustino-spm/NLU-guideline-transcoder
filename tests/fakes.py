@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from typing import Any
 
+import httpx
+
+from lark_auth import AuthConfig, LarkLogin
 from lark_base import (
     FIELD_ATTACHMENT,
     FIELD_DATE,
@@ -111,3 +115,41 @@ class FakeClient:
         token = f"up{len(self.uploads) + 1}"
         self.uploads[token] = (file_name, content)
         return token
+
+
+# -- sign-in -----------------------------------------------------------------
+
+TENANT = "tenant-1"
+REDIRECT_URI = "http://localhost:8000/oauth/callback"
+
+
+class FakeLark:
+    """Stands in for Lark's token and user_info endpoints (use as an httpx.MockTransport handler)."""
+
+    def __init__(self, tenant_key: str | None = TENANT, open_id: str = "ou_ann", name: str = "Ann",
+                 token_reply: dict[str, Any] | None = None, user_reply: dict[str, Any] | None = None):
+        self.token_reply = token_reply or {"code": "0", "access_token": "u-token", "token_type": "Bearer",
+                                           "expires_in": 7200}
+        data: dict[str, Any] = {"open_id": open_id, "name": name}
+        if tenant_key is not None:
+            data["tenant_key"] = tenant_key
+        self.user_reply = user_reply or {"code": 0, "msg": "success", "data": data}
+        self.requests: list[httpx.Request] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        if request.url.path == "/open-apis/authen/v2/oauth/token":
+            return httpx.Response(200, json=self.token_reply)
+        if request.url.path == "/open-apis/authen/v1/user_info":
+            if request.headers.get("authorization") != "Bearer u-token":
+                return httpx.Response(200, json={"code": 20005, "msg": "invalid token"})
+            return httpx.Response(200, json=self.user_reply)
+        return httpx.Response(404)
+
+
+def make_login(lark: FakeLark | None = None, tenant_key: str = TENANT, clock=None, **overrides: Any) -> LarkLogin:
+    config = AuthConfig(**{
+        "app_id": "cli_test", "app_secret": "app-secret", "domain": "https://open.larksuite.com",
+        "redirect_uri": REDIRECT_URI, "session_secret": "s" * 40, "tenant_key": tenant_key, **overrides})
+    http = httpx.Client(transport=httpx.MockTransport(lark or FakeLark()))
+    return LarkLogin(config, http=http, clock=clock or time.time)

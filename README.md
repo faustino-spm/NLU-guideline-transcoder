@@ -16,7 +16,7 @@ each request may land on a different instance.
 ## How it works
 
 1. A user ticks **Process Row?** on one or more rows in Lark.
-2. The user clicks the link in Lark. It opens a confirmation page listing the ticked rows and checkboxes for the disposition prompt blocks to generate (this page changes nothing). You can also pre-select prompts via deep links like `/run?key=<RUN_KEY>&prompt=rpc_ptp,claiming_paid` (or `&prompt=all`).
+2. The user clicks the link in Lark and signs in with Lark if they are not already (see "Who can open the pages"). It opens a confirmation page listing the ticked rows and checkboxes for the disposition prompt blocks to generate (this page changes nothing). You can also pre-select prompts via deep links like `/run?prompt=rpc_ptp,claiming_paid` (or `?prompt=all`).
 3. Clicking **Run** processes the ticked rows inside that request, one at a time, and streams each row to the page as it finishes:
    - the grid is read, and the first ticked row becomes `Status = Queued` with its box unticked, so a second run cannot pick it up again
    - the row's attachments are downloaded from Lark and passed to the LLM with the composed prompt blocks from `prompts/`
@@ -56,8 +56,7 @@ The names are constants at the top of `lark_base.py`.
    once it has a Base or docs scope enabled. Without this step every call fails with
    `403 / 91403 Forbidden`, even with the scope released.
 3. Copy `.env.example` to `.env` and fill in `LARK_APP_ID`, `LARK_APP_SECRET`, `BASE_APP_TOKEN`,
-   `TABLE_ID`, `RUN_KEY`, `NANOGPT_API_KEY` (from NanoGPT). Generate the run key
-   with `python -c "import secrets; print(secrets.token_urlsafe(24))"`.
+   `TABLE_ID`, `NANOGPT_API_KEY` (from NanoGPT), and the sign-in settings from the next section.
 4. Install dependencies: `pip install -r requirements-dev.txt`.
 
 Check the setup (prints the row count, any missing columns, and the ticked rows):
@@ -70,6 +69,34 @@ A `403 / 91403 Forbidden` error means step 2 is not finished (see Troubleshootin
 
 `BASE_APP_TOKEN` can be the token in the Base's URL even when the Base is opened from a wiki page.
 For uploads the app looks up the Base's own token from that wiki node, so no extra setting is needed.
+
+## Who can open the pages
+
+The pages are open only to members of one Lark organization. Anyone else who opens a link is sent to
+Lark to sign in, and is refused if they are not a member. The Base itself is still read and written
+by the app (tenant token), not by the signed-in user; sign-in only decides who may use the pages.
+
+Behind the scenes: `/login` sends the browser to Lark's sign-in page (authorization code with PKCE),
+`/oauth/callback` exchanges the code, asks Lark who the user is, and checks that the user's
+`tenant_key` is `LARK_TENANT_KEY`. The user's Lark token is used once and not stored. The session is
+a signed cookie (HttpOnly, SameSite=Lax, Secure on https) that lasts 8 hours, and the Run button's
+form carries a CSRF token. Nothing is stored on the server. The code is in `lark_auth.py`.
+
+Setup:
+
+1. In the developer console, open the app's **Security Settings** and add the redirect URLs, one per
+   place you run it: `https://<your-project>.vercel.app/oauth/callback` and
+   `http://localhost:8000/oauth/callback`. Each must match `LARK_REDIRECT_URI` exactly. Vercel preview
+   URLs differ from the production domain, so sign-in works only on a domain you registered.
+2. Set `LARK_REDIRECT_URI` and `SESSION_SECRET` (generate one with
+   `python -c "import secrets; print(secrets.token_urlsafe(32))"`), in `.env` and in Vercel.
+3. Start the app with `LARK_TENANT_KEY` empty, open `/run` and sign in. The refusal page shows your
+   organization's `tenant_key`. Put it in `LARK_TENANT_KEY`, restart (or redeploy), and sign in again.
+   While it is empty, nobody gets in.
+4. Optional: in the console's **Availability** settings, limit the app to certain people or
+   departments. Lark then refuses everyone else before this app is asked.
+
+To end all sessions at once, change `SESSION_SECRET`.
 
 ## Run it on your machine
 
@@ -89,7 +116,7 @@ With the link:
 uvicorn app:app --port 8000
 ```
 
-Open `http://localhost:8000/run?key=<RUN_KEY>`. `app.py` builds the app from `.env` when it is
+Open `http://localhost:8000/run` and sign in. `app.py` builds the app from `.env` when it is
 imported.
 
 ## Deploy to Vercel
@@ -98,11 +125,11 @@ imported.
    and the `app` in it, and installs `requirements.txt`. `requirements-dev.txt`, `tests/` and `.env`
    are left out by `.vercelignore`.
 2. In the project's Environment Variables, set `LARK_APP_ID`, `LARK_APP_SECRET`, `BASE_APP_TOKEN`,
-   `TABLE_ID`, `RUN_KEY`, `NANOGPT_API_KEY`. Optional: `RUN_BUDGET_SECONDS`,
-   `LARK_UTC_OFFSET_HOURS`.
-3. Use the production domain for the link in Lark: `https://<your-project>.vercel.app/run?key=<RUN_KEY>`.
-   Check that it opens in a private window without a Vercel login. Vercel's Deployment Protection
-   settings can put a login in front of a deployment.
+   `TABLE_ID`, `LARK_REDIRECT_URI`, `SESSION_SECRET`, `LARK_TENANT_KEY`, `NANOGPT_API_KEY`. Optional:
+   `RUN_BUDGET_SECONDS`, `LARK_UTC_OFFSET_HOURS`.
+3. Use the production domain for the link in Lark: `https://<your-project>.vercel.app/run`.
+   Check that it opens in a private window without a Vercel login, and then goes to Lark's sign-in page.
+   Vercel's Deployment Protection settings can put a login in front of a deployment.
 
 Time limit: `vercel.json` sets the function's `maxDuration` to 300 seconds, the maximum on the
 Hobby plan. `RUN_BUDGET_SECONDS` must stay well below it, because a row that has started is never cut
@@ -125,7 +152,12 @@ Edits to `prompt.txt` or `prompts/` take effect after a redeploy, because the fi
 | Row stays `Queued` and unticked | The run was cut off (the host's time limit, or the process stopped) while this row was running. Tick it again. |
 | The run page says rows are "still ticked" | The time budget ran out before they were reached, or they could not be claimed. Click Run again. |
 | Server exits at startup with `NANOGPT_API_KEY is not set` | Add the key to `.env` or the Vercel environment, or set `LLM=stub` to run without NanoGPT. |
-| Server exits at startup with `RUN_KEY is required` | Set `RUN_KEY`. The link must never be open to everyone. |
+| Server exits at startup with `Missing environment variables: ... LARK_REDIRECT_URI` or `SESSION_SECRET` | Set them (see "Who can open the pages"). The pages must never be open to everyone. |
+| Sign-in ends on a page saying `LARK_TENANT_KEY is not set` | Expected on the first sign-in. Copy the `tenant_key` it shows into `LARK_TENANT_KEY` and restart. |
+| Sign-in ends on "only for members of the organization" | The signed-in Lark account belongs to another organization than `LARK_TENANT_KEY`. |
+| Lark's sign-in page rejects the `redirect_uri` | The URL in `LARK_REDIRECT_URI` is not in the app's Security Settings redirect list, or differs from it in any character. |
+| Sign-in ends with `You do not have access to this app` | The app's Availability settings in the developer console do not include this user. |
+| Every sign-in returns to the sign-in page | The browser refuses the cookie: check that the site is opened over https (or localhost) and that cookies are not blocked. |
 | `uvicorn` starts but never listens, with an asyncio "is not the running loop" error | Seen once on Python 3.14 on Windows. Start it again. |
 | Attachment download returns 403 | A Base with advanced permissions needs the app to have manage rights, and the download call may also need the `extra` parameter. |
 
@@ -155,7 +187,8 @@ python -m pytest
 | File | Purpose |
 | --- | --- |
 | `app.py` | Entrypoint: builds the app from the environment. Used by `uvicorn app:app` and by Vercel |
-| `web.py` | The link: confirmation page, streamed run with inline CSV downloads, status page |
+| `web.py` | The link: confirmation page, streamed run with inline CSV downloads, status page, sign-in routes |
+| `lark_auth.py` | Sign-in with Lark: authorization code with PKCE, tenant check, signed session cookies |
 | `pipeline.py` | Row model, `run_ticked_rows()` / `process_ticked_rows()`, and the command-line entry point |
 | `prompts.py`, `prompts/` | Modular disposition prompt registry, prompt composition, and Stage 2 chaining |
 | `llm.py` | LLM interface, provider switch (`LLM_PROVIDER`), stub, OpenAI-compatible client (`OpenAICompatibleLLM` / `NanoGPTLLM`), and Google Gemini client (`GeminiLLM`) |

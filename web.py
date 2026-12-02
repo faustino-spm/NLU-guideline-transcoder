@@ -2,35 +2,52 @@
 
     uvicorn app:app --port 8000          (app.py builds the app from the environment)
 
-Configuration: everything lark_base.py and llm.py need, plus
-    RUN_KEY               required, a shared secret that must be in every request URL (?key=...)
+Configuration: everything lark_base.py and llm.py need, plus the sign-in settings of lark_auth.py
+(LARK_REDIRECT_URI, SESSION_SECRET, LARK_TENANT_KEY), and
     RUN_BUDGET_SECONDS    optional, default 150. A run starts no new row after this many seconds,
                           so keep it well below the host's function time limit.
 
-Pages (all need ?key=<RUN_KEY>):
+Only members of the Lark organization named by LARK_TENANT_KEY can use the pages. Anyone else is
+sent to Lark to sign in, and refused if they are not a member.
+
+Pages (all need a signed-in member):
     GET  /run      lists the ticked rows and shows a Run button. Changes nothing, so link
                    previews and double clicks are harmless.
     POST /run      processes ticked rows inside this request, attaches CSVs in Lark, and streams
                    each row's result and downloadable CSV as it finishes. Rows not reached before
-                   the budget ends stay ticked for the next click.
+                   the budget ends stay ticked for the next click. The form carries a CSRF token.
     GET  /status   every row that has been processed, read from the grid.
+Sign-in:
+    GET  /login, GET /oauth/callback, POST /logout
 
-Nothing is kept in memory between requests: the grid's Status and Output columns are the state.
+Nothing is kept in memory between requests: the grid's Status and Output columns are the state,
+and the sign-in lives in signed cookies.
 """
 
 from __future__ import annotations
 
 import html
 import os
-import secrets
 import threading
 from typing import Iterator
-from urllib.parse import parse_qs, quote
+from urllib.parse import parse_qs, quote, urlencode
 
 import httpx
-from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse, StreamingResponse
+from fastapi import FastAPI, Query, Request
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
+from starlette.datastructures import MutableHeaders
 
+from lark_auth import (
+    CALLBACK_PATH,
+    LOGIN_COOKIE,
+    LOGIN_TTL_SECONDS,
+    SESSION_COOKIE,
+    SESSION_TTL_SECONDS,
+    AuthConfig,
+    AuthError,
+    LarkLogin,
+    Session,
+)
 from lark_base import BaseClient, ConfigError, LarkApiError, client_from_env, load_dotenv
 from llm import LLM, llm_from_env
 from pipeline import (
@@ -66,19 +83,53 @@ STYLE = (
     ".warn button{font-size:.82rem;padding:.2rem .55rem;margin-left:.3rem}"
     ".slice-item{margin-bottom:.55rem;padding-bottom:.45rem;border-bottom:1px solid #eee}"
     ".slice-item:last-child{border-bottom:none;margin-bottom:0;padding-bottom:0}"
+    ".who{float:right;margin:0;font-size:.85rem;color:#555}"
+    ".who button{font-size:.8rem;padding:.15rem .5rem;margin-left:.4rem}"
 )
 FOOT = "</body></html>"
 
 
-def _head(title: str) -> str:
+def _head(title: str, bar: str = "") -> str:
     return (f'<!doctype html><html><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width,initial-scale=1">'
             f"<title>{html.escape(title)}</title><style>{STYLE}</style></head>"
-            f"<body><h1>{html.escape(title)}</h1>")
+            f"<body>{bar}<h1>{html.escape(title)}</h1>")
 
 
-def _page(title: str, body: str) -> str:
-    return _head(title) + body + FOOT
+def _page(title: str, body: str, bar: str = "") -> str:
+    return _head(title, bar) + body + FOOT
+
+
+def _csrf_field(session: Session) -> str:
+    return f'<input type="hidden" name="csrf" value="{html.escape(session.csrf)}">'
+
+
+def _who_bar(session: Session) -> str:
+    name = html.escape(session.name or "a member")
+    return (f'<form class="who" method="post" action="/logout">{_csrf_field(session)}'
+            f"Signed in as {name}<button type=\"submit\">Sign out</button></form>")
+
+
+class SecurityHeaders:
+    """Keeps pages out of caches and out of frames (a framed Run button could be clicked unknowingly)."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                headers = MutableHeaders(scope=message)
+                headers["Cache-Control"] = "no-store"
+                headers["X-Frame-Options"] = "DENY"
+                headers["Referrer-Policy"] = "same-origin"
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
 
 
 def _status_cell(status: str) -> str:
@@ -201,32 +252,44 @@ def _bad_prompt_error(exc: Exception) -> HTMLResponse:
     return HTMLResponse(_page("Invalid disposition selection", f"<p>{html.escape(str(exc))}</p>"), status_code=400)
 
 
-def create_app(client: BaseClient, llm: LLM, run_key: str,
+LINKS = '<p><a href="/run">Run page</a> · <a href="/status">Status of all rows</a></p>'
+
+
+def _form_value(form: dict[str, list[str]], name: str) -> str:
+    values = form.get(name) or [""]
+    return values[0]
+
+
+def create_app(client: BaseClient, llm: LLM, login: LarkLogin,
                budget_seconds: float = DEFAULT_BUDGET_SECONDS) -> FastAPI:
-    if not run_key:
-        raise ConfigError("RUN_KEY is required: the trigger link must not be open to everyone.")
     # No /docs or /openapi.json: the service is reachable from the internet.
     app = FastAPI(title="Row processor", docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(SecurityHeaders)
     # Stops two runs in the same process (e.g. a double click). Runs on different instances are
     # kept apart only by the claim step: a claimed row is no longer ticked.
     busy = threading.Lock()
 
-    def check_key(key: str) -> None:
-        if not secrets.compare_digest(key.encode(), run_key.encode()):
-            raise HTTPException(status_code=403, detail="Invalid or missing key.")
+    def session_of(request: Request) -> Session | None:
+        return login.read_session(request.cookies.get(SESSION_COOKIE))
 
-    def links(key: str) -> str:
-        return (f'<p><a href="/run?key={quote(key)}">Run page</a> · '
-                f'<a href="/status?key={quote(key)}">Status of all rows</a></p>')
+    def to_sign_in(request: Request) -> RedirectResponse:
+        target = request.url.path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(f"/login?{urlencode({'next': target})}", status_code=303)
 
-    def stream_run(key: str, selected: tuple[PromptSpec, ...]) -> Iterator[str]:
+    def refuse_post(message: str) -> HTMLResponse:
+        return HTMLResponse(_page("Request refused", f"<p>{html.escape(message)}</p>"
+                                  '<p><a href="/login">Sign in</a> · <a href="/run">Run page</a></p>'),
+                            status_code=403)
+
+    def stream_run(session: Session, selected: tuple[PromptSpec, ...]) -> Iterator[str]:
+        bar = _who_bar(session)
         if not busy.acquire(blocking=False):
-            yield _page("Already running", "<p>A run is already in progress.</p>" + links(key))
+            yield _page("Already running", "<p>A run is already in progress.</p>" + LINKS, bar)
             return
         try:
             mode_note = " (chained 2 calls per row)" if should_chain(selected) else ""
             prompt_summary = html.escape(_prompt_labels(tuple(s.id for s in selected)))
-            yield (_head("Processing ticked rows")
+            yield (_head("Processing ticked rows", bar)
                    + f"<p>Dispositions: <strong>{prompt_summary}</strong>{mode_note}. "
                    "Keep this page open. Each row and its CSV download appear below when done.</p>"
                    + RESULTS_HEAD)
@@ -249,13 +312,50 @@ def create_app(client: BaseClient, llm: LLM, run_key: str,
             if left:
                 yield (f"<p>{left} row(s) are still ticked: the time budget ran out before they were "
                        "reached, or they could not be claimed. Open the run page and click Run again.</p>")
-            yield links(key) + FOOT
+            yield LINKS + FOOT
         finally:
             busy.release()
 
-    @app.get("/run", response_class=HTMLResponse)
-    def confirm(request: Request, key: str = "") -> HTMLResponse:
-        check_key(key)
+    @app.get("/login", response_model=None)
+    def sign_in(next_path: str = Query("", alias="next")) -> Response:
+        url, cookie = login.begin(next_path)
+        response = RedirectResponse(url, status_code=303)
+        response.set_cookie(LOGIN_COOKIE, cookie, max_age=LOGIN_TTL_SECONDS, httponly=True,
+                            secure=login.cookie_secure, samesite="lax", path=CALLBACK_PATH)
+        return response
+
+    @app.get(CALLBACK_PATH, response_model=None)
+    def sign_in_callback(request: Request, code: str = "", state: str = "", error: str = "") -> Response:
+        try:
+            if error:
+                raise AuthError("Sign-in was cancelled or refused in Lark.", 403)
+            session, cookie, target = login.complete(code, state, request.cookies.get(LOGIN_COOKIE))
+        except AuthError as exc:
+            failure = HTMLResponse(_page("Cannot sign in", f"<p>{html.escape(exc.message)}</p>"
+                                         '<p><a href="/login">Try again</a></p>'), status_code=exc.status)
+            failure.delete_cookie(LOGIN_COOKIE, path=CALLBACK_PATH)
+            return failure
+        response = RedirectResponse(target, status_code=303)
+        response.set_cookie(SESSION_COOKIE, cookie, max_age=SESSION_TTL_SECONDS, httponly=True,
+                            secure=login.cookie_secure, samesite="lax", path="/")
+        response.delete_cookie(LOGIN_COOKIE, path=CALLBACK_PATH)
+        return response
+
+    @app.post("/logout", response_model=None)
+    async def sign_out(request: Request) -> Response:
+        session = session_of(request)
+        form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
+        if session is not None and not login.check_csrf(session, _form_value(form, "csrf")):
+            return refuse_post("Invalid request. Reload the page and try again.")
+        response = HTMLResponse(_page("Signed out", '<p>You are signed out. <a href="/login">Sign in again</a></p>'))
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
+
+    @app.get("/run", response_class=HTMLResponse, response_model=None)
+    def confirm(request: Request) -> Response:
+        session = session_of(request)
+        if session is None:
+            return to_sign_in(request)
         try:
             selected = resolve_prompts(request.query_params.getlist("prompt"))
         except ValueError as exc:
@@ -276,27 +376,34 @@ def create_app(client: BaseClient, llm: LLM, run_key: str,
             )
             body = (
                 _rows_table(rows)
-                + f'<form method="post" action="/run?key={quote(key)}" onsubmit="{onsubmit}">'
+                + f'<form method="post" action="/run" onsubmit="{onsubmit}">'
+                + _csrf_field(session)
                 + _prompt_selector(selected, sum(1 for r in rows if find_baseline_outputs(r) is None))
                 + f'<p><button type="submit">Run {len(rows)} row(s)</button></p></form>'
             )
-        return HTMLResponse(_page("Process ticked rows", body + links(key)))
+        return HTMLResponse(_page("Process ticked rows", body + LINKS, _who_bar(session)))
 
     @app.post("/run", response_model=None)
-    async def start(request: Request, key: str = "") -> StreamingResponse | HTMLResponse:
-        check_key(key)
-        raw_body = (await request.body()).decode("utf-8", errors="replace")
-        form_prompts = parse_qs(raw_body).get("prompt", [])
+    async def start(request: Request) -> Response:
+        session = session_of(request)
+        if session is None:
+            return refuse_post("You are not signed in, or your session has ended.")
+        form = parse_qs((await request.body()).decode("utf-8", errors="replace"))
+        if not login.check_csrf(session, _form_value(form, "csrf")):
+            return refuse_post("Invalid request. Open the run page and use its Run button.")
+        form_prompts = form.get("prompt", [])
         raw_prompts = form_prompts if form_prompts else request.query_params.getlist("prompt")
         try:
             selected = resolve_prompts(raw_prompts)
         except ValueError as exc:
             return _bad_prompt_error(exc)
-        return StreamingResponse(stream_run(key, selected), media_type="text/html")
+        return StreamingResponse(stream_run(session, selected), media_type="text/html")
 
-    @app.get("/status", response_class=HTMLResponse)
-    def status(key: str = "") -> HTMLResponse:
-        check_key(key)
+    @app.get("/status", response_class=HTMLResponse, response_model=None)
+    def status(request: Request) -> Response:
+        session = session_of(request)
+        if session is None:
+            return to_sign_in(request)
         try:
             rows = [r for r in all_rows(client) if r.status not in ("", STATUS_NOT_PROCESSED)]
         except (LarkApiError, httpx.HTTPError) as exc:
@@ -307,7 +414,7 @@ def create_app(client: BaseClient, llm: LLM, run_key: str,
             body = (_processed_table(rows)
                     + "<p>A row stuck in Queued was cut off before it finished; tick it again. "
                     "The reason a row Failed is shown on the page of the run that processed it.</p>")
-        return HTMLResponse(_page("Processed rows", body + links(key)))
+        return HTMLResponse(_page("Processed rows", body + LINKS, _who_bar(session)))
 
     return app
 
@@ -321,4 +428,4 @@ def app_from_env() -> FastAPI:
         budget = 0.0
     if budget <= 0:
         raise ConfigError(f"RUN_BUDGET_SECONDS must be a positive number, got {raw!r}")
-    return create_app(client_from_env(), llm_from_env(), os.environ.get("RUN_KEY", ""), budget)
+    return create_app(client_from_env(), llm_from_env(), LarkLogin(AuthConfig.from_env()), budget)
