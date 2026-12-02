@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import httpx
 import pytest
 
-import lark_base
-from lark_base import BaseClient, ConfigError, LarkApiError, TenantTokenProvider
+import backend.lark_base as lark_base
+from backend.lark_base import BaseClient, ConfigError, LarkApiError, TenantTokenProvider
 
 TOKEN_PATH = "/open-apis/auth/v3/tenant_access_token/internal"
 RECORDS_PATH = "/open-apis/bitable/v1/apps/APP/tables/TBL/records"

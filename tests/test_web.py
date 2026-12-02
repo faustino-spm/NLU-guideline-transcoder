@@ -1,4 +1,4 @@
-﻿import importlib
+import importlib
 import re
 import sys
 import threading
@@ -8,10 +8,10 @@ from urllib.parse import parse_qs, unquote, urlsplit
 import pytest
 from fastapi.testclient import TestClient
 
-import web
+import backend.web as web
 from fakes import REDIRECT_URI, TENANT, FakeClient, FakeLark, attachment, make_login, record
-from lark_auth import LOGIN_COOKIE, SESSION_COOKIE, AuthConfig, LarkLogin, Session
-from lark_base import FIELD_OUTPUT, FIELD_PROCESS, FIELD_STATUS, ConfigError, LarkApiError
+from backend.lark_auth import LOGIN_COOKIE, SESSION_COOKIE, AuthConfig, LarkLogin, Session
+from backend.lark_base import FIELD_OUTPUT, FIELD_PROCESS, FIELD_STATUS, ConfigError, LarkApiError
 
 CSRF = "csrf-token"
 
@@ -596,14 +596,14 @@ def test_app_from_env_refuses_a_weak_session_secret(env):
         web.app_from_env()
 
 
-def test_app_py_exposes_the_app_that_web_builds(monkeypatch):
+def test_backend_app_exposes_the_app_that_web_builds(monkeypatch):
     sentinel = object()
     monkeypatch.setattr(web, "app_from_env", lambda: sentinel)
-    monkeypatch.delitem(sys.modules, "app", raising=False)
+    monkeypatch.delitem(sys.modules, "backend.app", raising=False)
     try:
-        assert importlib.import_module("app").app is sentinel
+        assert importlib.import_module("backend.app").app is sentinel
     finally:
-        sys.modules.pop("app", None)
+        sys.modules.pop("backend.app", None)
 
 
 # -- RPC + PTP baseline warning ----------------------------------------------

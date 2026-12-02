@@ -1,8 +1,8 @@
-"""Find the ticked rows of the Base grid and process them.
+﻿"""Find the ticked rows of the Base grid and process them.
 
 CLI:
-    python pipeline.py --dry-run     # list the rows that would be processed, change nothing
-    python pipeline.py --run         # process the ticked rows and attach CSVs in Lark
+    python -m backend.pipeline --dry-run     # list the rows that would be processed, change nothing
+    python -m backend.pipeline --run         # process the ticked rows and attach CSVs in Lark
 
 Row lifecycle: ticked -> Queued (box unticked, so a second run cannot pick it up)
 -> Integrated with the CSV(s) attached in the "Output CSV for NLU" column, or Failed on any error.
@@ -28,7 +28,7 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
 
-from lark_base import (
+from .lark_base import (
     FIELD_ATTACHMENT,
     FIELD_DATE,
     FIELD_NLU_INGESTION,
@@ -43,10 +43,10 @@ from lark_base import (
     field_text,
     ms_to_date,
 )
-from llm import LLM, StubLLM, llm_from_env
-from nlu_rules import RULE_CSV_COLUMNS_V2, csv_slices_to_rules, csv_to_rules
-from phoenix_client import PhoenixClient
-from prompts import (
+from .llm import LLM, StubLLM, llm_from_env
+from .nlu_rules import RULE_CSV_COLUMNS_V2, csv_slices_to_rules, csv_to_rules
+from .phoenix_client import PhoenixClient
+from .prompts import (
     DEFAULT_PROMPT_IDS,
     PROMPTS,
     PromptSpec,
@@ -496,9 +496,9 @@ def _process_row(
                     raise ValueError("the LLM returned an empty CSV")
                 if baseline_csv is not None:
                     csv_text = drop_baseline_rules(csv_text)
-                    detail = f"{len(files)} file(s) read · grounded on {note}"
+                    detail = f"{len(files)} file(s) read Â· grounded on {note}"
                 else:
-                    detail = f"{len(files)} file(s) read · ungrounded ({note}; select RPC + PTP to ground it)"
+                    detail = f"{len(files)} file(s) read Â· ungrounded ({note}; select RPC + PTP to ground it)"
             else:
                 prompt_text = compose_prompt(specs, row.date, row.sub_campaign)
                 csv_text = _call_llm(llm, row.date, row.sub_campaign, files, prompt_text)
@@ -509,7 +509,7 @@ def _process_row(
         if strict_rule_output:
             validate_rule_csv(csv_text, row, specs)
         if slices:
-            detail = f"{detail} · {len(slices)} disposition(s)"
+            detail = f"{detail} Â· {len(slices)} disposition(s)"
         name = csv_file_name(row)
         to_upload = [(s.file_name, s.csv_text) for s in slices] if slices else [(name, csv_text)]
         uploaded = [
@@ -529,7 +529,7 @@ def _process_row(
         if phoenix is not None:
             try:
                 client.update_record(row.record_id, {
-                    FIELD_NLU_INGESTION: f"{datetime.now().isoformat(timespec='seconds')} — {ingestion}",
+                    FIELD_NLU_INGESTION: f"{datetime.now().isoformat(timespec='seconds')} â€” {ingestion}",
                 })
             except Exception as ingestion_update_exc:
                 ingestion += f" (could not update grid: {ingestion_update_exc})"
@@ -645,7 +645,7 @@ def cmd_dry_run(client: BaseClient) -> int:
 def cmd_list_prompts() -> int:
     print("Available disposition prompt blocks:")
     for spec in PROMPTS:
-        print(f"  {spec.id:<20} {spec.label} — {spec.description}")
+        print(f"  {spec.id:<20} {spec.label} â€” {spec.description}")
     return 0
 
 
@@ -729,3 +729,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

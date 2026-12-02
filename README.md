@@ -1,3 +1,5 @@
+Documentation: https://spmadridlaw.sg.larksuite.com/wiki/P4PjwIk5Qia557kqfRHlYA0Yguf
+
 # Lark Base row processor (prototype)
 
 Tick rows in a Lark Base grid, click a link in Lark, and the backend runs each ticked row through
@@ -16,9 +18,9 @@ each request may land on a different instance.
 2. The user clicks the link in Lark and signs in with Lark if they are not already (see "Who can open the pages"). It opens a confirmation page listing the ticked rows and checkboxes for the disposition prompt blocks to generate (this page changes nothing). You can also pre-select prompts via deep links like `/run?prompt=rpc_ptp,claiming_paid` (or `?prompt=all`).
 3. Clicking **Run** processes the ticked rows inside that request, one at a time, and streams each row to the page as it finishes:
    - the grid is read, and the first ticked row becomes `Status = Queued` with its box unticked, so a second run cannot pick it up again
-   - the row's attachments are downloaded from Lark and passed to the LLM with the composed prompt blocks from `prompts/`
+   - the row's attachments are downloaded from Lark and passed to the LLM with the composed prompt blocks from `backend/prompts/`
    - selecting 1–3 blocks runs a single composed LLM call; selecting 4+ blocks including `rpc_ptp` automatically chains Call 2 (non-RPC dispositions) on top of Call 1's `RPC + PTP` CSV to prevent structural drift and output truncation
-   - when `rpc_ptp` is not selected, the row's stored `_RIGHT_PARTY_CONTACT.csv` and `_PTP.csv` outputs are downloaded and used as a locked baseline (one call, original attachments included, `prompts/_attachment_grounding.txt` added). Rows without a usable stored baseline still run with the plain single-call prompt and are labelled "ungrounded" in the run result; the run page warns about them before you click Run
+   - when `rpc_ptp` is not selected, the row's stored `_RIGHT_PARTY_CONTACT.csv` and `_PTP.csv` outputs are downloaded and used as a locked baseline (one call, original attachments included, `backend/prompts/_attachment_grounding.txt` added). Rows without a usable stored baseline still run with the plain single-call prompt and are labelled "ungrounded" in the run result; the run page warns about them before you click Run
    - the backend maps each generated CSV slice to Phoenix AI 3 rule records and automatically replaces the matching `(rule_name, placement_name)` groups when Phoenix ingestion is configured; a failed ingestion leaves the generated CSV attached and marks the ingestion result without changing `Status = Integrated`
    - the backend deterministically slices Phoenix AI 3 outputs by `Rule Name` so each disposition gets its own CSV (`<date>_<record_id>_<rule_name>.csv`), uploaded and attached in `Output CSV for NLU` (alongside instant **Download** / **Preview / Copy CSV** links on the page, and a **Download All** combined CSV link)
    - the row becomes `Integrated`, or `Failed` if anything went wrong, then the next ticked row starts
@@ -42,7 +44,7 @@ Existing columns: `Data Collection Date` (date), `Sub-campaign (Doc Class 6)` (s
 | `Output CSV for NLU` | Attachment | |
 | `NLU Ingestion` | Text | Phoenix ingestion result |
 
-The names are constants at the top of `lark_base.py`.
+The names are constants at the top of `backend/lark_base.py`.
 
 ## Phoenix AI 3 ingestion
 
@@ -67,7 +69,7 @@ The transcoder accepts both the 14-column CSV schema and the current 15-column s
 Check the setup (prints the row count, any missing columns, and the ticked rows):
 
 ```
-python lark_base.py list
+python -m backend.lark_base list
 ```
 
 A `403 / 91403 Forbidden` error means step 2 is not finished (see Troubleshooting).
@@ -85,7 +87,7 @@ Behind the scenes: `/login` sends the browser to Lark's sign-in page (authorizat
 `/oauth/callback` exchanges the code, asks Lark who the user is, and checks that the user's
 `tenant_key` is `LARK_TENANT_KEY`. The user's Lark token is used once and not stored. The session is
 a signed cookie (HttpOnly, SameSite=Lax, Secure on https) that lasts 8 hours, and the Run button's
-form carries a CSRF token. Nothing is stored on the server. The code is in `lark_auth.py`.
+form carries a CSRF token. Nothing is stored on the server. The code is in `backend/lark_auth.py`.
 
 Setup:
 
@@ -108,20 +110,20 @@ To end all sessions at once, change `SESSION_SECRET`.
 Without the link (command line, attaches CSVs in Lark; pass `--output-dir output` to also save locally):
 
 ```
-python pipeline.py --list-prompts                    # list available disposition prompt blocks
-python pipeline.py --dry-run                         # list what would be processed, change nothing
-python pipeline.py --run                             # process ticked rows with default rpc_ptp prompt
-python pipeline.py --run --prompt rpc_ptp,claiming_paid
-python pipeline.py --run --prompt all                # chained Call 1 (RPC+PTP) -> Call 2 (non-RPC)
+python -m backend.pipeline --list-prompts                    # list available disposition prompt blocks
+python -m backend.pipeline --dry-run                         # list what would be processed, change nothing
+python -m backend.pipeline --run                             # process ticked rows with default rpc_ptp prompt
+python -m backend.pipeline --run --prompt rpc_ptp,claiming_paid
+python -m backend.pipeline --run --prompt all                # chained Call 1 (RPC+PTP) -> Call 2 (non-RPC)
 ```
 
 With the link:
 
 ```
-uvicorn app:app --port 8000
+uvicorn backend.app:app --port 8000
 ```
 
-Open `http://localhost:8000/run` and sign in. `app.py` builds the app from `.env` when it is
+Open `http://localhost:8000/run` and sign in. `backend/app.py` builds the app from `.env` when it is
 imported.
 
 ### Expose the local app through ngrok
@@ -130,7 +132,7 @@ Ngrok is a tunnel to the local process, not a process manager. Keep Uvicorn and 
 use a reserved ngrok domain if the Lark link must remain stable:
 
 ```
-uvicorn app:app --port 8000
+uvicorn backend.app:app --port 8000
 ngrok http --domain=<your-reserved-domain> 8000
 ```
 
@@ -146,7 +148,7 @@ changes. HTTPS makes the session cookie secure, as required for a public tunnel.
 
 ## Deploy to Vercel
 
-1. Create a Vercel project from this folder (Git import, or `vercel deploy`). Vercel finds `app.py`
+1. Create a Vercel project from this folder (Git import, or `vercel deploy`). Vercel finds `backend/app.py`
    and the `app` in it, and installs `requirements.txt`. `requirements-dev.txt`, `tests/` and `.env`
    are left out by `.vercelignore`.
 2. In the project's Environment Variables, set `LARK_APP_ID`, `LARK_APP_SECRET`, `BASE_APP_TOKEN`,
@@ -163,14 +165,14 @@ short by the app. A row takes one Lark download, one (or two chained) LLM call(s
 request while a row is running, that row stays `Queued`: tick it again. On a plan with a longer
 limit, raise `maxDuration` in `vercel.json` and `RUN_BUDGET_SECONDS` together.
 
-Edits to `prompt.txt` or `prompts/` take effect after a redeploy, because the files are part of the deployment.
+Edits to `backend/prompt.txt` or `backend/prompts/` take effect after a redeploy, because the files are part of the deployment.
 
 ## Troubleshooting
 
 | Symptom | Cause and fix |
 | --- | --- |
-| `403 / 91403 Forbidden` from `python lark_base.py list`, or the link page says "Cannot read the grid" | The app is not a member of the Base. Do setup step 2. Adding the scope alone does not fix it. |
-| `python lark_base.py list` reports a missing column | Add it to the grid with the exact name from "The grid", or fix the constant in `lark_base.py`. |
+| `403 / 91403 Forbidden` from `python -m backend.lark_base list`, or the link page says "Cannot read the grid" | The app is not a member of the Base. Do setup step 2. Adding the scope alone does not fix it. |
+| `python -m backend.lark_base list` reports a missing column | Add it to the grid with the exact name from "The grid", or fix the constant in `backend/lark_base.py`. |
 | Row ends `Failed` with `Lark API error 1061044 ... parent node not exist` | The upload target is wrong. For a Base opened from a wiki, the app must be able to read the wiki node to find the Base's own token. Check that the app can open the wiki page the Base sits in. |
 | Row ends `Failed` with a provider `429` | Rate limit or quota exceeded. The call was already retried twice. Wait, tick the row again, or switch `LLM`. |
 | Row ends `Failed` with `no usable CSV` or `cut off` | The model's reply was not a CSV with a header and consistent columns, or it hit its output limit. Make the prompt more specific, or split the attachment. |
@@ -197,7 +199,7 @@ Edits to `prompt.txt` or `prompts/` take effect after a redeploy, because the fi
   unrequested disposition fails before anything is uploaded. A reply with a structural CSV error is
   asked for once more; after the second try the row is `Failed`. A reply cut off at the output limit
   also fails the row.
-- Prompt templates in `prompts/` (and legacy `prompt.txt`) substitute `{date}` and `{sub_campaign}` with the row's values.
+- Prompt templates in `backend/prompts/` (and legacy `backend/prompt.txt`) substitute `{date}` and `{sub_campaign}` with the row's values.
 - Supported attachment types: PDF, Word, PowerPoint, Excel and OpenDocument files, TXT, MD, HTML,
   CSV, PNG, JPEG, WebP. Anything else fails the row with `unsupported attachment type`.
 - The CSV is uploaded as UTF-8 without a byte order mark, so Excel may show non-ASCII text wrongly when it opens the file directly.
@@ -212,16 +214,16 @@ python -m pytest
 
 | File | Purpose |
 | --- | --- |
-| `app.py` | Entrypoint: builds the app from the environment. Used by `uvicorn app:app` and by Vercel |
-| `web.py` | The link: confirmation page, streamed run with inline CSV downloads, status page, sign-in routes |
-| `lark_auth.py` | Sign-in with Lark: authorization code with PKCE, tenant check, signed session cookies |
-| `pipeline.py` | Row model, `run_ticked_rows()` / `process_ticked_rows()`, and the command-line entry point |
-| `prompts.py`, `prompts/` | Modular disposition prompt registry, prompt composition, and Stage 2 chaining |
-| `llm.py` | LLM interface, provider switch (`LLM`), stub, OpenAI-compatible client (`OpenAICompatibleLLM` / `NanoGPTLLM`), and Google Gemini client (`GeminiLLM`) |
-| `lark_base.py` | Base client (tenant token, list/update records, attachment download and upload), settings, `.env` loading, column names |
+| `backend/app.py` | Entrypoint: builds the app from the environment. Used by `uvicorn backend.app:app` and by Vercel |
+| `backend/web.py` | The link: confirmation page, streamed run with inline CSV downloads, status page, sign-in routes |
+| `backend/lark_auth.py` | Sign-in with Lark: authorization code with PKCE, tenant check, signed session cookies |
+| `backend/pipeline.py` | Row model, `run_ticked_rows()` / `process_ticked_rows()`, and the command-line entry point |
+| `backend/prompts.py`, `backend/prompts/` | Modular disposition prompt registry, prompt composition, and Stage 2 chaining |
+| `backend/llm.py` | LLM interface, provider switch (`LLM`), stub, OpenAI-compatible client (`OpenAICompatibleLLM` / `NanoGPTLLM`), and Google Gemini client (`GeminiLLM`) |
+| `backend/lark_base.py` | Base client (tenant token, list/update records, attachment download and upload), settings, `.env` loading, column names |
 | `vercel.json`, `.vercelignore`, `.python-version`, `requirements.txt` | Vercel deployment settings. `requirements-dev.txt` adds `uvicorn` and `pytest` for local work |
 | `lark-prototype-research.md` | Earlier design research (superseded by this README) |
-| `prompt.txt` | Legacy single-call prompt reference |
+| `backend/prompt.txt` | Legacy single-call prompt reference |
 
 ## Rule CSV schema (v1 / v2)
 

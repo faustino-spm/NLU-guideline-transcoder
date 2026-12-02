@@ -8,8 +8,8 @@ from typing import Any
 
 import httpx
 
-from lark_auth import AuthConfig, LarkLogin
-from lark_base import (
+from backend.lark_auth import AuthConfig, LarkLogin
+from backend.lark_base import (
     FIELD_ATTACHMENT,
     FIELD_DATE,
     FIELD_NLU_INGESTION,

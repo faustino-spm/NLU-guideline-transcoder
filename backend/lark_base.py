@@ -1,4 +1,4 @@
-"""Lark Base (Bitable) client that authenticates as the app (tenant access token).
+﻿"""Lark Base (Bitable) client that authenticates as the app (tenant access token).
 
 Configuration (environment variables, or a `.env` file in the working directory):
     LARK_APP_ID, LARK_APP_SECRET   required
@@ -14,7 +14,7 @@ Prerequisites in the Lark developer console and the Base:
       Scopes decide which APIs the app may call; this decides which Bases it may touch.
 
 CLI:
-    python lark_base.py list      # row count, missing columns, and the ticked rows
+    python -m backend.lark_base list      # row count, missing columns, and the ticked rows
 """
 
 from __future__ import annotations
@@ -415,3 +415,4 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

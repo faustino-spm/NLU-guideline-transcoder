@@ -2,10 +2,10 @@ from datetime import date
 
 import pytest
 
-import pipeline
+import backend.pipeline as pipeline
 from fakes import FakeClient, attachment, record
-from lark_base import FIELD_OUTPUT, FIELD_PROCESS, FIELD_STATUS
-from llm import StubLLM
+from backend.lark_base import FIELD_OUTPUT, FIELD_PROCESS, FIELD_STATUS
+from backend.llm import StubLLM
 
 
 def run(client, llm, **kwargs):
@@ -242,8 +242,8 @@ def test_csv_is_uploaded_as_date_and_record_id_and_attached_to_the_row():
 
 def test_csv_text_is_uploaded_as_utf8():
     client = FakeClient([record("r1")])
-    run(client, RecordingLLM(csv_text="name\nJosé 李\n"))
-    assert client.uploads["up1"][1] == "name\nJosé 李\n".encode("utf-8")
+    run(client, RecordingLLM(csv_text="name\nJosÃ© æŽ\n"))
+    assert client.uploads["up1"][1] == "name\nJosÃ© æŽ\n".encode("utf-8")
 
 
 def test_a_row_without_a_date_gets_a_no_date_file_name():
@@ -258,7 +258,7 @@ def test_rerunning_a_row_replaces_its_csv():
 
 
 def test_rerunning_single_disposition_preserves_other_disposition_attachments():
-    import prompts
+    import backend.prompts as prompts
 
     class DispositionLLM:
         def __init__(self, csv_by_call: list[str]):
@@ -309,7 +309,7 @@ def test_rerunning_single_disposition_preserves_other_disposition_attachments():
 
 
 def test_rerunning_disposition_replaces_stale_named_file_without_touching_similar_suffixes():
-    import prompts
+    import backend.prompts as prompts
 
     client = FakeClient([
         record(
@@ -442,7 +442,7 @@ def test_merge_csvs_rejects_mismatched_headers():
 
 
 def test_chained_execution_runs_call2_on_call1_csv_without_files():
-    import prompts
+    import backend.prompts as prompts
 
     calls = []
 
@@ -567,7 +567,7 @@ def test_find_baseline_outputs_ignores_other_ptp_dispositions():
 
 
 def test_non_rpc_selection_is_grounded_on_the_stored_rpc_ptp_baseline_with_attachments():
-    import prompts
+    import backend.prompts as prompts
 
     client = _baseline_record()
     derived = (
@@ -597,7 +597,7 @@ def test_non_rpc_selection_is_grounded_on_the_stored_rpc_ptp_baseline_with_attac
 
 
 def test_non_rpc_selection_without_a_baseline_runs_ungrounded_and_is_labelled():
-    import prompts
+    import backend.prompts as prompts
 
     client = FakeClient([record("r1")])
     llm = PromptLLM(f"{HEADER_14}\n{_rule_row('CLASS_A_UNRELATED', 'Greets the client')}\n")
@@ -611,7 +611,7 @@ def test_non_rpc_selection_without_a_baseline_runs_ungrounded_and_is_labelled():
 
 
 def test_an_unusable_stored_baseline_fails_closed_before_calling_the_llm():
-    import prompts
+    import backend.prompts as prompts
 
     client = _baseline_record(rpc="Rule Name,Placement Name\nCLASS_A_RIGHT_PARTY_CONTACT,x\n")
     llm = PromptLLM(f"{HEADER_14}\n{_rule_row('CLASS_A_REMINDER_X', 'Greets the client')}\n")
@@ -624,7 +624,7 @@ def test_an_unusable_stored_baseline_fails_closed_before_calling_the_llm():
 
 
 def test_mismatched_baseline_slugs_are_not_used():
-    import prompts
+    import backend.prompts as prompts
 
     other_ptp = f"{HEADER_14}\n{_rule_row('OTHER_PTP', 'Greets the client')}\n"
     client = _baseline_record(ptp=other_ptp)
@@ -634,7 +634,7 @@ def test_mismatched_baseline_slugs_are_not_used():
 
 
 def test_rpc_ptp_selection_does_not_read_the_stored_baseline():
-    import prompts
+    import backend.prompts as prompts
 
     client = _baseline_record()
     llm = PromptLLM(f"{HEADER_14}\n{_rule_row('CLASS_A_RIGHT_PARTY_CONTACT', 'x')}\n"

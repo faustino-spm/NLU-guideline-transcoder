@@ -1,6 +1,6 @@
-"""Trigger service: a link in Lark opens a confirmation page, and its Run button starts a run.
+﻿"""Trigger service: a link in Lark opens a confirmation page, and its Run button starts a run.
 
-    uvicorn app:app --port 8000          (app.py builds the app from the environment)
+    uvicorn backend.app:app --port 8000          (backend/app.py builds the app from the environment)
 
 Configuration: everything lark_base.py and llm.py need, plus the sign-in settings of lark_auth.py
 (LARK_REDIRECT_URI, SESSION_SECRET, LARK_TENANT_KEY), and
@@ -37,7 +37,7 @@ from fastapi import FastAPI, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 from starlette.datastructures import MutableHeaders
 
-from lark_auth import (
+from .lark_auth import (
     CALLBACK_PATH,
     LOGIN_COOKIE,
     LOGIN_TTL_SECONDS,
@@ -48,10 +48,10 @@ from lark_auth import (
     LarkLogin,
     Session,
 )
-from lark_base import BaseClient, ConfigError, LarkApiError, client_from_env, load_dotenv
-from llm import LLM, StubLLM, llm_from_env
-from phoenix_client import PhoenixClient
-from pipeline import (
+from .lark_base import BaseClient, ConfigError, LarkApiError, client_from_env, load_dotenv
+from .llm import LLM, StubLLM, llm_from_env
+from .phoenix_client import PhoenixClient
+from .pipeline import (
     STATUS_FAILED,
     STATUS_INTEGRATED,
     STATUS_NOT_PROCESSED,
@@ -63,7 +63,7 @@ from pipeline import (
     run_ticked_rows,
     ticked_rows,
 )
-from prompts import PROMPTS, PROMPTS_BY_ID, PromptSpec, resolve_prompts, should_chain
+from .prompts import PROMPTS, PROMPTS_BY_ID, PromptSpec, resolve_prompts, should_chain
 
 DEFAULT_BUDGET_SECONDS = 150.0
 
@@ -217,7 +217,7 @@ def _prompt_selector(selected: tuple[PromptSpec, ...], missing_baseline: int = 0
         '<button type="button" onclick="var f=this.closest(\'fieldset\');f.querySelectorAll(\'input[name=prompt]\').forEach(c=>c.checked=(c.value===\'rpc_ptp\'));syncBaseline(f)">RPC + PTP only</button>'
         "</div>"
         + _baseline_warning(missing_baseline, selected_ids)
-        + '<p class="hint">1–3 blocks run in one composed call; 4+ blocks including RPC + PTP automatically '
+        + '<p class="hint">1â€“3 blocks run in one composed call; 4+ blocks including RPC + PTP automatically '
         "chain Call 2 on top of Call 1&#39;s CSV to prevent drift. Without RPC + PTP, each row&#39;s "
         "stored RPC + PTP CSV is used as the baseline when it exists. Outputs are sliced by Rule Name.</p>"
         "</fieldset>"
@@ -255,7 +255,7 @@ def _bad_prompt_error(exc: Exception) -> HTMLResponse:
     return HTMLResponse(_page("Invalid disposition selection", f"<p>{html.escape(str(exc))}</p>"), status_code=400)
 
 
-LINKS = '<p><a href="/run">Run page</a> · <a href="/status">Status of all rows</a></p>'
+LINKS = '<p><a href="/run">Run page</a> Â· <a href="/status">Status of all rows</a></p>'
 
 
 def _form_value(form: dict[str, list[str]], name: str) -> str:
@@ -283,7 +283,7 @@ def create_app(client: BaseClient, llm: LLM, login: LarkLogin,
 
     def refuse_post(message: str) -> HTMLResponse:
         return HTMLResponse(_page("Request refused", f"<p>{html.escape(message)}</p>"
-                                  '<p><a href="/login">Sign in</a> · <a href="/run">Run page</a></p>'),
+                                  '<p><a href="/login">Sign in</a> Â· <a href="/run">Run page</a></p>'),
                             status_code=403)
 
     def stream_run(session: Session, selected: tuple[PromptSpec, ...]) -> Iterator[str]:
@@ -449,3 +449,4 @@ def app_from_env() -> FastAPI:
         PhoenixClient.from_env(),
         strict_rule_output=not isinstance(llm, StubLLM),
     )
+

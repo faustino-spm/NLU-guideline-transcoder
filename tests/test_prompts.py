@@ -2,8 +2,8 @@ from datetime import date
 
 import pytest
 
-import prompts
-from lark_base import ConfigError
+import backend.prompts as prompts
+from backend.lark_base import ConfigError
 
 
 def test_all_registered_prompt_files_exist_and_are_non_empty():

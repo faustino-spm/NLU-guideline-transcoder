@@ -6,7 +6,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 
 from fakes import REDIRECT_URI, TENANT, FakeLark, make_login
-from lark_auth import (
+from backend.lark_auth import (
     DEFAULT_NEXT,
     AuthConfig,
     AuthError,
@@ -15,7 +15,7 @@ from lark_auth import (
     accounts_domain,
     safe_next,
 )
-from lark_base import ConfigError
+from backend.lark_base import ConfigError
 
 
 def started(login: LarkLogin, next_path: str = "/status"):

@@ -1,4 +1,4 @@
-"""Sign-in with Lark, for the web pages in web.py.
+﻿"""Sign-in with Lark, for the web pages in web.py.
 
 Only members of one Lark organization (tenant) are let in. Nothing is stored on the server: the
 OAuth state and the session live in signed cookies, so this works on serverless hosts.
@@ -35,7 +35,7 @@ from typing import Any, Callable
 
 import httpx
 
-from lark_base import DEFAULT_DOMAIN, ConfigError
+from .lark_base import DEFAULT_DOMAIN, ConfigError
 
 SESSION_COOKIE = "nlu_session"
 LOGIN_COOKIE = "nlu_login"
@@ -273,3 +273,4 @@ class LarkLogin:
 
     def check_csrf(self, session: Session, token: str | None) -> bool:
         return bool(token) and hmac.compare_digest(str(token).encode(), session.csrf.encode())
+

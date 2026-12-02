@@ -1,4 +1,4 @@
-"""Small server-to-server client for Phoenix AI 3 rule ingestion."""
+﻿"""Small server-to-server client for Phoenix AI 3 rule ingestion."""
 
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ from typing import Any, Mapping, Sequence
 
 import httpx
 
-from lark_base import ConfigError
+from .lark_base import ConfigError
 
 
 class PhoenixApiError(RuntimeError):
@@ -71,3 +71,4 @@ class PhoenixClient:
         if not isinstance(body, dict):
             raise PhoenixApiError("Phoenix returned an invalid response")
         return body
+

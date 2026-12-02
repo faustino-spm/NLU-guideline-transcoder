@@ -1,4 +1,4 @@
-"""Map generated Phoenix rule CSVs to the Phoenix rule API schema."""
+﻿"""Map generated Phoenix rule CSVs to the Phoenix rule API schema."""
 
 from __future__ import annotations
 
@@ -176,3 +176,4 @@ def csv_slices_to_rules(slices: list[Any]) -> list[dict[str, Any]]:
     if not rules:
         raise RuleMappingError("no rule slices to ingest")
     return rules
+

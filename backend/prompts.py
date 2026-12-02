@@ -1,8 +1,8 @@
-"""Composable disposition prompt registry and prompt assembly helpers.
+﻿"""Composable disposition prompt registry and prompt assembly helpers.
 
-Each disposition is defined as a modular building block under `prompts/` paired with:
-- `prompts/_base.txt`: shared Phoenix AI 3 v3b 1:1 schema rules for direct attachment transcoding
-- `prompts/_chained_base.txt`: Call 2 rules for deriving non-RPC dispositions on top of Call 1's CSV
+- `backend/prompts/`: shared prompt assets paired with this module
+- `backend/prompts/_base.txt`: shared Phoenix AI 3 v3b 1:1 schema rules for direct attachment transcoding
+- `backend/prompts/_chained_base.txt`: Call 2 rules for deriving non-RPC dispositions on top of Call 1's CSV
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from datetime import date
 from pathlib import Path
 from typing import Sequence
 
-from lark_base import ConfigError
+from .lark_base import ConfigError
 
 PROMPTS_DIR = Path(__file__).parent / "prompts"
 BASE_PROMPT_FILE = PROMPTS_DIR / "_base.txt"
@@ -220,3 +220,4 @@ def compose_chained_prompt(
         "## Stage 1 Baseline CSV (Locked Reference)\n" + baseline_csv.strip(),
     ]
     return _apply_placeholders("\n\n".join(sections), row_date, sub_campaign)
+

@@ -1,17 +1,17 @@
 import httpx
 import pytest
 
-import pipeline
-import prompts
+import backend.pipeline as pipeline
+import backend.prompts as prompts
 from fakes import FakeClient, FakePhoenix, record
-from lark_base import ConfigError, FIELD_NLU_INGESTION, FIELD_STATUS
-from nlu_rules import (
+from backend.lark_base import ConfigError, FIELD_NLU_INGESTION, FIELD_STATUS
+from backend.nlu_rules import (
     RULE_CSV_COLUMNS_V1,
     RULE_CSV_COLUMNS_V2,
     RuleMappingError,
     csv_to_rules,
 )
-from phoenix_client import PhoenixApiError, PhoenixClient
+from backend.phoenix_client import PhoenixApiError, PhoenixClient
 
 
 V2_HEADER = ",".join(RULE_CSV_COLUMNS_V2)

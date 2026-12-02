@@ -1,10 +1,10 @@
-"""LLM interface, a stub for wiring checks, and OpenAI-compatible + Google Gemini implementations.
+﻿"""LLM interface, a stub for wiring checks, and OpenAI-compatible + Google Gemini implementations.
 
 Change `LLM_PROVIDER` below (and redeploy) to switch providers:
-- `"nanogpt"` — NanoGPT via OpenAI-compatible chat completions (uses `NANOGPT_API_KEY`)
-- `"openai"`  — OpenAI or any OpenAI-compatible endpoint (uses `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` / `OPENAI_MODEL`)
-- `"gemini"`  — Google Gemini native `generateContent` API (uses `GEMINI_API_KEY`, optional `GEMINI_MODEL`)
-- `"stub"`    — Fixed dummy CSV without calling any API (for testing the Lark wiring)
+- `"nanogpt"` â€” NanoGPT via OpenAI-compatible chat completions (uses `NANOGPT_API_KEY`)
+- `"openai"`  â€” OpenAI or any OpenAI-compatible endpoint (uses `OPENAI_API_KEY`, optional `OPENAI_BASE_URL` / `OPENAI_MODEL`)
+- `"gemini"`  â€” Google Gemini native `generateContent` API (uses `GEMINI_API_KEY`, optional `GEMINI_MODEL`)
+- `"stub"`    â€” Fixed dummy CSV without calling any API (for testing the Lark wiring)
 
 If the `LLM` environment variable is explicitly set (e.g. `LLM=stub`), it overrides `LLM_PROVIDER`.
 """
@@ -27,8 +27,8 @@ from typing import Callable, Protocol
 import httpx
 import xlrd
 
-from lark_base import ConfigError, load_dotenv
-from prompts import validate_prompts_exist
+from .lark_base import ConfigError, load_dotenv
+from .prompts import validate_prompts_exist
 
 log = logging.getLogger("llm")
 
@@ -927,3 +927,4 @@ def llm_from_env() -> LLM:
         raise ConfigError(f"{DEFAULT_PROMPT_FILE.name} is missing")
     validate_prompts_exist()
     return client
+

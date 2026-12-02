@@ -11,9 +11,9 @@ from datetime import date
 import httpx
 import pytest
 
-import llm
-from lark_base import ConfigError
-from llm import (
+import backend.llm as llm
+from backend.lark_base import ConfigError
+from backend.llm import (
     GEMINI_MODEL,
     GEMINI_URL,
     GeminiLLM,
