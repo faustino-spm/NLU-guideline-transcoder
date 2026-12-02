@@ -71,3 +71,31 @@ def test_validate_prompts_exist_raises_config_error_when_missing(monkeypatch, tm
     monkeypatch.setattr(prompts, "BASE_PROMPT_FILE", tmp_path / "missing_base.txt")
     with pytest.raises(ConfigError, match="Missing prompt file"):
         prompts.validate_prompts_exist()
+
+
+def test_v1_is_default_and_keeps_14_columns(monkeypatch):
+    monkeypatch.delenv("RULE_SCHEMA", raising=False)
+    text = prompts.compose_prompt(prompts.resolve_prompts(["rpc_ptp"]), date(2026, 11, 27), "TALA EDC")
+    assert "14 columns" in text
+    assert "Intent Definition" not in text
+
+
+def test_v2_adds_intent_definition_after_intent_in_both_base_prompts(monkeypatch):
+    monkeypatch.setenv("RULE_SCHEMA", "v2")
+    prompts.validate_prompts_exist()
+    header = "Intent,Intent Definition,Special Condition"
+    single = prompts.compose_prompt(prompts.resolve_prompts(["rpc_ptp"]), date(2026, 11, 27), "TALA EDC")
+    chained = prompts.compose_chained_prompt(
+        prompts.resolve_prompts(["unrelated"]), "Rule Name\nX\n", date(2026, 11, 27), "TALA EDC"
+    )
+    for text in (single, chained):
+        assert "15 columns" in text and header in text
+        assert "14 columns" not in text and "column count = 14" not in text
+    assert "Intent Definition (`Intent Definition`" in single
+    assert "settlement_date_intent" not in single  # disposition blocks are still the selected ones only
+
+
+def test_unknown_rule_schema_raises_config_error(monkeypatch):
+    monkeypatch.setenv("RULE_SCHEMA", "v9")
+    with pytest.raises(ConfigError, match="RULE_SCHEMA"):
+        prompts.validate_prompts_exist()

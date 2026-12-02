@@ -196,3 +196,7 @@ python -m pytest
 | `vercel.json`, `.vercelignore`, `.python-version`, `requirements.txt` | Vercel deployment settings. `requirements-dev.txt` adds `uvicorn` and `pytest` for local work |
 | `lark-prototype-research.md` | Earlier design research (superseded by this README) |
 | `prompt.txt` | Legacy single-call prompt reference |
+
+## Rule CSV schema (v1 / v2)
+
+Set \RULE_SCHEMA\ in \prompts.py\ (or the \RULE_SCHEMA\ env var) and redeploy to switch. \1\ (default) is the 14-column CSV. \2\ adds an \Intent Definition\ column right after \Intent\, using \prompts/v2/_base.txt\ and \prompts/v2/_chained_base.txt\. The disposition blocks are shared. Stored-baseline checks in \pipeline.py\ still expect the 14-column header, so under \2\ they fall back to the ungrounded call (deferred).

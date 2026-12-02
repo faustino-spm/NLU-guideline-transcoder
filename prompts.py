@@ -7,6 +7,7 @@ Each disposition is defined as a modular building block under `prompts/` paired 
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -19,6 +20,25 @@ BASE_PROMPT_FILE = PROMPTS_DIR / "_base.txt"
 CHAINED_BASE_PROMPT_FILE = PROMPTS_DIR / "_chained_base.txt"
 # Added to the chained prompt when the original attachments are sent with a stored RPC + PTP baseline.
 ATTACHMENT_GROUNDING_FILE = PROMPTS_DIR / "_attachment_grounding.txt"
+# Rule CSV schema: "v1" is the 14-column layout, "v2" adds an `Intent Definition` column after `Intent`.
+# Change this and redeploy to switch (or set the RULE_SCHEMA env var). Only the two base prompts differ.
+RULE_SCHEMA = "v1"
+SCHEMA_BASE_DIRS = {"v1": PROMPTS_DIR, "v2": PROMPTS_DIR / "v2"}
+
+
+def active_schema() -> str:
+    value = os.environ.get("RULE_SCHEMA", "").strip().lower() or RULE_SCHEMA
+    if value not in SCHEMA_BASE_DIRS:
+        raise ConfigError(f"Unknown RULE_SCHEMA {value!r}. Valid options: {', '.join(SCHEMA_BASE_DIRS)}")
+    return value
+
+
+def _base_files() -> tuple[Path, Path]:
+    """(base, chained base) prompt files for the active schema."""
+    if active_schema() == "v1":
+        return BASE_PROMPT_FILE, CHAINED_BASE_PROMPT_FILE
+    folder = SCHEMA_BASE_DIRS["v2"]
+    return folder / "_base.txt", folder / "_chained_base.txt"
 
 
 @dataclass(frozen=True)
@@ -122,8 +142,7 @@ def validate_prompts_exist() -> None:
     """Raise ConfigError if any base or disposition prompt file is missing or empty."""
     root = Path(__file__).parent
     required = [
-        BASE_PROMPT_FILE,
-        CHAINED_BASE_PROMPT_FILE,
+        *_base_files(),
         ATTACHMENT_GROUNDING_FILE,
         *(spec.path for spec in PROMPTS),
     ]
@@ -171,7 +190,7 @@ def compose_prompt(specs: Sequence[PromptSpec], row_date: date | None, sub_campa
     if not specs:
         raise ValueError("At least one prompt block must be selected")
     sections = [
-        _read_template(BASE_PROMPT_FILE),
+        _read_template(_base_files()[0]),
         _scope_section(specs),
         *(_read_template(spec.path) for spec in specs),
     ]
@@ -194,7 +213,7 @@ def compose_chained_prompt(
     if not specs:
         raise ValueError("At least one non-RPC prompt block must be selected for chained derivation")
     sections = [
-        _read_template(CHAINED_BASE_PROMPT_FILE),
+        _read_template(_base_files()[1]),
         *([_read_template(ATTACHMENT_GROUNDING_FILE)] if with_attachments else []),
         _scope_section(specs),
         *(_read_template(spec.path) for spec in specs),
