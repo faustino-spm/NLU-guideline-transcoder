@@ -12,6 +12,7 @@ from lark_auth import AuthConfig, LarkLogin
 from lark_base import (
     FIELD_ATTACHMENT,
     FIELD_DATE,
+    FIELD_NLU_INGESTION,
     FIELD_OUTPUT,
     FIELD_PROCESS,
     FIELD_STATUS,
@@ -26,7 +27,8 @@ _DEFAULT = object()
 
 def record(record_id: str, *, ticked: bool = True, status: str | None = "Not Processed",
            sub_campaign: str | None = "Class A", date_ms: int | None = MARCH_1_MS,
-           attachments: Any = _DEFAULT, output: Any = None) -> dict[str, Any]:
+           attachments: Any = _DEFAULT, output: Any = None,
+           nlu_ingestion: str | None = None) -> dict[str, Any]:
     """A record shaped like the list-records response (empty fields are omitted).
 
     `attachments` defaults to one PDF; pass None for a row without an attachment cell.
@@ -47,6 +49,8 @@ def record(record_id: str, *, ticked: bool = True, status: str | None = "Not Pro
         fields[FIELD_STATUS] = status
     if output is not None:
         fields[FIELD_OUTPUT] = output
+    if nlu_ingestion is not None:
+        fields[FIELD_NLU_INGESTION] = nlu_ingestion
     return {"record_id": record_id, "fields": fields}
 
 
@@ -115,6 +119,21 @@ class FakeClient:
         token = f"up{len(self.uploads) + 1}"
         self.uploads[token] = (file_name, content)
         return token
+
+
+class FakePhoenix:
+    """In-memory stand-in for Phoenix's rule replacement endpoint."""
+
+    def __init__(self, response: dict[str, Any] | None = None, error: Exception | None = None):
+        self.calls: list[list[dict[str, Any]]] = []
+        self.response = response or {"replaced": [{"rule_name": "test", "inserted": 1}]}
+        self.error = error
+
+    def replace_rules(self, rules):
+        self.calls.append([dict(rule) for rule in rules])
+        if self.error is not None:
+            raise self.error
+        return self.response
 
 
 # -- sign-in -----------------------------------------------------------------

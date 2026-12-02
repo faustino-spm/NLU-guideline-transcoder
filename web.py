@@ -50,6 +50,7 @@ from lark_auth import (
 )
 from lark_base import BaseClient, ConfigError, LarkApiError, client_from_env, load_dotenv
 from llm import LLM, llm_from_env
+from phoenix_client import PhoenixClient
 from pipeline import (
     STATUS_FAILED,
     STATUS_INTEGRATED,
@@ -137,7 +138,7 @@ def _status_cell(status: str) -> str:
     return f'<td class="{css}">{html.escape(status)}</td>'
 
 
-RESULTS_HEAD = "<table><tr><th>Row</th><th>Status</th><th>Detail</th><th>CSV file</th></tr>"
+RESULTS_HEAD = "<table><tr><th>Row</th><th>Status</th><th>Detail</th><th>NLU ingestion</th><th>CSV file</th></tr>"
 
 
 def _csv_download_block(file_name: str, csv_text: str, link_label: str | None = None) -> str:
@@ -225,7 +226,7 @@ def _prompt_selector(selected: tuple[PromptSpec, ...], missing_baseline: int = 0
 
 def _result_row(result: RowResult) -> str:
     return (f"<tr><td>{html.escape(result.record_id)}</td>{_status_cell(result.status)}"
-            f"<td>{html.escape(result.detail)}</td>{_csv_cell(result)}</tr>")
+            f"<td>{html.escape(result.detail)}</td><td>{html.escape(result.ingestion)}</td>{_csv_cell(result)}</tr>")
 
 
 def _rows_table(rows: list[Row]) -> str:
@@ -238,9 +239,11 @@ def _processed_table(rows: list[Row]) -> str:
         f"<tr><td>{html.escape(row.record_id)}</td>"
         f"<td>{html.escape(row.date.isoformat() if row.date else '')}</td>"
         f"<td>{html.escape(row.sub_campaign)}</td>{_status_cell(row.status)}"
+        f"<td>{html.escape(row.nlu_ingestion)}</td>"
         f"<td>{html.escape(', '.join(a.name for a in row.outputs))}</td></tr>"
         for row in rows)
-    return ("<table><tr><th>Row</th><th>Date</th><th>Sub-campaign</th><th>Status</th><th>CSV file</th></tr>"
+    return ("<table><tr><th>Row</th><th>Date</th><th>Sub-campaign</th><th>Status</th>"
+            "<th>NLU ingestion</th><th>CSV file</th></tr>"
             f"{body}</table>")
 
 
@@ -261,7 +264,8 @@ def _form_value(form: dict[str, list[str]], name: str) -> str:
 
 
 def create_app(client: BaseClient, llm: LLM, login: LarkLogin,
-               budget_seconds: float = DEFAULT_BUDGET_SECONDS) -> FastAPI:
+               budget_seconds: float = DEFAULT_BUDGET_SECONDS,
+               phoenix: PhoenixClient | None = None) -> FastAPI:
     # No /docs or /openapi.json: the service is reachable from the internet.
     app = FastAPI(title="Row processor", docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(SecurityHeaders)
@@ -295,7 +299,9 @@ def create_app(client: BaseClient, llm: LLM, login: LarkLogin,
                    + RESULTS_HEAD)
             results: list[RowResult] = []
             try:
-                for result in run_ticked_rows(client, llm, budget_seconds, selected_prompts=selected):
+                for result in run_ticked_rows(
+                    client, llm, budget_seconds, selected_prompts=selected, phoenix=phoenix
+                ):
                     results.append(result)
                     yield _result_row(result)
                 yield "</table>"
@@ -428,4 +434,10 @@ def app_from_env() -> FastAPI:
         budget = 0.0
     if budget <= 0:
         raise ConfigError(f"RUN_BUDGET_SECONDS must be a positive number, got {raw!r}")
-    return create_app(client_from_env(), llm_from_env(), LarkLogin(AuthConfig.from_env()), budget)
+    return create_app(
+        client_from_env(),
+        llm_from_env(),
+        LarkLogin(AuthConfig.from_env()),
+        budget,
+        PhoenixClient.from_env(),
+    )

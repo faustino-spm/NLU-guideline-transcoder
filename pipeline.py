@@ -31,6 +31,7 @@ from typing import Any, Callable, Iterator, Sequence
 from lark_base import (
     FIELD_ATTACHMENT,
     FIELD_DATE,
+    FIELD_NLU_INGESTION,
     FIELD_OUTPUT,
     FIELD_PROCESS,
     FIELD_STATUS,
@@ -43,6 +44,8 @@ from lark_base import (
     ms_to_date,
 )
 from llm import LLM, llm_from_env
+from nlu_rules import RULE_CSV_COLUMNS_V2, csv_slices_to_rules
+from phoenix_client import PhoenixClient
 from prompts import (
     DEFAULT_PROMPT_IDS,
     PROMPTS,
@@ -78,6 +81,7 @@ class Row:
     outputs: tuple[Attachment, ...]
     process: bool
     status: str
+    nlu_ingestion: str
 
 
 def parse_attachments(value: Any) -> tuple[Attachment, ...]:
@@ -106,6 +110,7 @@ def parse_row(record: dict[str, Any]) -> Row:
         outputs=parse_attachments(fields.get(FIELD_OUTPUT)),
         process=fields.get(FIELD_PROCESS) is True,
         status=field_text(fields.get(FIELD_STATUS)),
+        nlu_ingestion=field_text(fields.get(FIELD_NLU_INGESTION)),
     )
 
 
@@ -139,6 +144,7 @@ class RowResult:
     sub_campaign: str = ""
     prompt_ids: tuple[str, ...] = DEFAULT_PROMPT_IDS
     slices: list[CsvSlice] = field(default_factory=list)
+    ingestion: str = ""
 
 
 def _now() -> str:
@@ -266,10 +272,12 @@ def find_baseline_outputs(row: Row) -> tuple[Attachment, Attachment] | None:
 
 def _check_baseline_part(text: str, suffix: str) -> list[list[str]]:
     parsed = [r for r in csv.reader(io.StringIO(text)) if r]
-    if len(parsed) < 2 or tuple(c.strip() for c in parsed[0]) != RULE_CSV_COLUMNS:
-        raise ValueError(f"stored {suffix.lstrip('_')} CSV is not a 14-column rule CSV")
+    supported_headers = (RULE_CSV_COLUMNS, RULE_CSV_COLUMNS_V2)
+    if len(parsed) < 2 or tuple(c.strip() for c in parsed[0]) not in supported_headers:
+        raise ValueError(f"stored {suffix.lstrip('_')} CSV is not a supported rule CSV")
+    header_length = len(parsed[0])
     for data_row in parsed[1:]:
-        if len(data_row) != len(RULE_CSV_COLUMNS) or not data_row[0].strip().endswith(suffix):
+        if len(data_row) != header_length or not data_row[0].strip().endswith(suffix):
             raise ValueError(f"stored {suffix.lstrip('_')} CSV has a malformed row")
     return parsed
 
@@ -365,11 +373,33 @@ def _merge_output_attachments(
     return kept + added
 
 
+def _ingestion_status(
+    phoenix: PhoenixClient | None,
+    slices: list[CsvSlice],
+) -> str:
+    """Map and, when configured, ingest this run's complete rule slices."""
+    if phoenix is None:
+        return "Not configured"
+    if not slices:
+        return "Skipped: no rule slices"
+    try:
+        rules = csv_slices_to_rules(slices)
+        response = phoenix.replace_rules(rules)
+        groups = response.get("replaced") if isinstance(response, dict) else None
+        group_count = len(groups) if isinstance(groups, list) else len({
+            (rule["rule_name"], rule["placement_name"]) for rule in rules
+        })
+        return f"Ingested {len(rules)} rule row(s) across {group_count} rule(s)"
+    except Exception as exc:
+        return f"Failed: {type(exc).__name__}: {exc}"
+
+
 def _process_row(
     client: BaseClient,
     llm: LLM,
     row: Row,
     selected_prompts: tuple[PromptSpec, ...] | None = None,
+    phoenix: PhoenixClient | None = None,
 ) -> RowResult:
     """Download, run the LLM, attach the CSV(s) and mark the row Integrated. Any error marks it Failed.
 
@@ -437,6 +467,15 @@ def _process_row(
             FIELD_STATUS: STATUS_INTEGRATED,
             FIELD_OUTPUT: merged_outputs,
         })
+        ingestion = _ingestion_status(phoenix, slices)
+        if phoenix is not None:
+            try:
+                client.update_record(row.record_id, {
+                    FIELD_NLU_INGESTION: f"{datetime.now().isoformat(timespec='seconds')} — {ingestion}",
+                })
+            except Exception as ingestion_update_exc:
+                ingestion += f" (could not update grid: {ingestion_update_exc})"
+        detail = f"{detail}; NLU: {ingestion}"
         return RowResult(
             row.record_id,
             STATUS_INTEGRATED,
@@ -447,6 +486,7 @@ def _process_row(
             row.sub_campaign,
             prompt_ids=prompt_ids,
             slices=slices,
+            ingestion=ingestion,
         )
     except Exception as exc:  # one bad row must not stop the others
         return _fail(client, row, exc, prompt_ids=prompt_ids)
@@ -458,6 +498,7 @@ def run_ticked_rows(
     budget_seconds: float | None = None,
     clock: Callable[[], float] = time.monotonic,
     selected_prompts: tuple[PromptSpec, ...] | None = None,
+    phoenix: PhoenixClient | None = None,
 ) -> Iterator[RowResult]:
     """Process ticked rows one at a time, yielding each row's result as soon as it is done.
 
@@ -488,7 +529,7 @@ def run_ticked_rows(
                 prompt_ids=prompt_ids,
             )
             continue
-        yield _process_row(client, llm, row, selected_prompts=specs)
+        yield _process_row(client, llm, row, selected_prompts=specs, phoenix=phoenix)
 
 
 def process_ticked_rows(
@@ -497,11 +538,12 @@ def process_ticked_rows(
     budget_seconds: float | None = None,
     report: RunReport | None = None,
     selected_prompts: tuple[PromptSpec, ...] | None = None,
+    phoenix: PhoenixClient | None = None,
 ) -> RunReport:
     """Run `run_ticked_rows` to the end and collect the results. Pass a `report` to fill your own."""
     report = report if report is not None else RunReport()
     try:
-        for result in run_ticked_rows(client, llm, budget_seconds, selected_prompts=selected_prompts):
+        for result in run_ticked_rows(client, llm, budget_seconds, selected_prompts=selected_prompts, phoenix=phoenix):
             report.results.append(result)
         report.remaining = len(ticked_rows(client))
     finally:
@@ -538,8 +580,9 @@ def cmd_run(
     llm: LLM,
     output_dir: Path | None = None,
     selected_prompts: tuple[PromptSpec, ...] | None = None,
+    phoenix: PhoenixClient | None = None,
 ) -> int:
-    report = process_ticked_rows(client, llm, selected_prompts=selected_prompts)
+    report = process_ticked_rows(client, llm, selected_prompts=selected_prompts, phoenix=phoenix)
     failed = [r for r in report.results if r.status == STATUS_FAILED]
     print(f"Processed {len(report.results)} row(s): "
           f"{len(report.results) - len(failed)} {STATUS_INTEGRATED}, {len(failed)} {STATUS_FAILED}.")
@@ -586,7 +629,10 @@ def main(argv: list[str] | None = None) -> int:
     try:
         selected = resolve_prompts(args.prompts)
         client = client_from_env()
-        return cmd_dry_run(client) if args.dry_run else cmd_run(client, llm_from_env(), args.output_dir, selected)
+        phoenix = PhoenixClient.from_env()
+        return cmd_dry_run(client) if args.dry_run else cmd_run(
+            client, llm_from_env(), args.output_dir, selected, phoenix
+        )
     except (ConfigError, LarkApiError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
